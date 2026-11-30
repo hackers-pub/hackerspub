@@ -2362,3 +2362,46 @@ test("persistPost() drops an authorized quote of a censored post", async () => {
     assert.equal(persisted.quoteAuthorizationIri, null);
   });
 });
+
+test("persistPost() preserves a linked reply target when an update omits it", async () => {
+  await withRollback(async (tx) => {
+    const author = await insertRemoteActor(tx, {
+      username: "replywriter",
+      name: "Reply writer",
+      host: "remote.example",
+    });
+    const parent = await insertRemotePost(tx, {
+      actorId: author.id,
+      contentHtml: "<p>Parent</p>",
+    });
+    const id = new URL("https://remote.example/posts/linked-reply");
+    const context = createFedCtx(tx);
+    const reply = new Note({
+      id,
+      attribution: new URL(author.iri),
+      to: PUBLIC_COLLECTION,
+      content: "Reply",
+      replyTarget: new URL(parent.iri),
+    });
+
+    const persisted = await persistPost(context, reply, { fetchRemote: false });
+    assert.equal(persisted?.replyTargetId, parent.id);
+    assert.equal(persisted?.replyTargetIri, parent.iri);
+
+    await persistPost(
+      context,
+      new Note({
+        id,
+        attribution: new URL(author.iri),
+        to: PUBLIC_COLLECTION,
+        content: "Edited reply",
+      }),
+    );
+    const updated = await tx.query.postTable.findFirst({
+      where: { iri: id.href },
+    });
+    assert.equal(updated?.contentHtml, "Edited reply");
+    assert.equal(updated?.replyTargetId, parent.id);
+    assert.equal(updated?.replyTargetIri, parent.iri);
+  });
+});

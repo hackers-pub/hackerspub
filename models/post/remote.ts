@@ -60,7 +60,12 @@ import {
   buildRemoteContentVariants,
   replacePostContentVariants,
 } from "./content-variant.ts";
-import { getPersistedPost, isPostObject, type PostObject } from "./core.ts";
+import {
+  getPersistedPost,
+  isPostObject,
+  lockReplyTargetIri,
+  type PostObject,
+} from "./core.ts";
 import {
   createTargetPostUpdatedNotifications,
   persistArticleNewsLink,
@@ -366,6 +371,8 @@ export async function persistPost(
         name: true,
         contentHtml: true,
         quotedPostId: true,
+        replyTargetId: true,
+        replyTargetIri: true,
         linkId: true,
       },
       with: { actor: { columns: { iri: true } } },
@@ -541,12 +548,15 @@ export async function persistPost(
   for await (const attachment of post.getAttachments(opts)) {
     if (attachment instanceof vocab.Document) attachments.push(attachment);
   }
+  const declaredReplyTarget = post.replyTargetId;
   let replyTarget:
     | (Post & { actor: Actor & { instance: Instance } })
     | undefined;
-  if (post.replyTargetId != null) {
+  if (declaredReplyTarget != null) {
     replyTarget =
-      options.replyTarget ?? (await getPersistedPost(db, post.replyTargetId));
+      options.replyTarget?.iri === declaredReplyTarget.href
+        ? options.replyTarget
+        : await getPersistedPost(db, declaredReplyTarget);
     if (replyTarget == null && shouldRecurse) {
       const apReplyTarget = await post.getReplyTarget(opts);
       if (!isPostObject(apReplyTarget)) return;
@@ -712,7 +722,9 @@ export async function persistPost(
     fetchRemote &&
     type === "Article" &&
     (visibility === "public" || visibility === "unlisted") &&
-    replyTarget == null &&
+    declaredReplyTarget == null &&
+    existingPost?.replyTargetId == null &&
+    existingPost?.replyTargetIri == null &&
     quotedPost == null;
   const articleNewsLink = qualifyingArticleNewsPost
     ? await persistArticleNewsLink(
@@ -773,7 +785,6 @@ export async function persistPost(
           ? articleNewsLink.url
           : externalLinks[0].href,
     url: postUrl,
-    replyTargetId: replyTarget?.id,
     quotedPostId: quotedPost?.id ?? null,
     quoteAuthorizationIri: quoteAuthorizationIri ?? null,
     quoteTargetState,
@@ -816,17 +827,45 @@ export async function persistPost(
   // The row and its variants change together, and only if the stored post
   // still belongs to the same actor and is not newer than this object; a
   // concurrent persist of a newer version therefore cannot be overwritten.
+  const unresolvedReply = declaredReplyTarget != null && replyTarget == null;
   const written = await runInTransaction(db, async (tx) => {
+    const replyTargetId = replyTarget?.id;
+    const replyTargetIri =
+      replyTargetId == null
+        ? declaredReplyTarget?.href
+        : await lockReplyTargetIri(tx, replyTargetId);
+    if (replyTargetId != null && replyTargetIri == null) {
+      throw new Error("Reply target was deleted while persisting the post.");
+    }
     const rows = await tx
       .insert(postTable)
-      .values({ id: generateUuidV7(), ...values })
+      .values({
+        id: generateUuidV7(),
+        ...values,
+        replyTargetId,
+        replyTargetIri,
+      })
       .onConflictDoUpdate({
         target: postTable.iri,
-        set: updateSet,
+        set: fetchRemote
+          ? { ...updateSet, replyTargetId, replyTargetIri }
+          : {
+              ...updateSet,
+              replyTargetIri:
+                replyTargetIri == null
+                  ? undefined
+                  : sql`case when ${postTable.replyTargetId} is null
+                           and ${postTable.replyTargetIri} is null
+                           then excluded.reply_target_iri
+                           else ${postTable.replyTargetIri} end`,
+            },
         setWhere: and(
           eq(postTable.iri, values.iri),
           eq(postTable.actorId, actor.id),
           sql`${postTable.updated} <= excluded.updated`,
+          fetchRemote && unresolvedReply
+            ? isNull(postTable.replyTargetId)
+            : undefined,
         ),
       })
       .returning();
@@ -835,6 +874,7 @@ export async function persistPost(
     return rows[0];
   });
   if (written == null) {
+    if (fetchRemote && unresolvedReply) return undefined;
     logger.debug(
       "A newer version of {iri} was stored concurrently; keeping it.",
       { iri: post.id.href },
@@ -1105,7 +1145,10 @@ export async function persistPost(
   }
   return {
     ...persistedPost,
-    replyTarget: replyTarget ?? null,
+    replyTarget:
+      replyTarget?.id === persistedPost.replyTargetId
+        ? (replyTarget ?? null)
+        : null,
     quotedPost: quotedPost ?? null,
     mentions: mentionList,
     poll: poll ?? null,

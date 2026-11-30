@@ -253,6 +253,18 @@ export async function insertPostFixtures(
   }
 }
 
+async function fixtureReplyTargetIri(
+  tx: Transaction,
+  id: Uuid | undefined,
+): Promise<string | undefined> {
+  if (id == null) return undefined;
+  const parent = await tx.query.postTable.findFirst({
+    columns: { iri: true },
+    where: { id },
+  });
+  return parent?.iri;
+}
+
 export async function insertNotePost(
   tx: Transaction,
   values: {
@@ -314,7 +326,9 @@ export async function insertNotePost(
     noteSourceId,
     sharedPostId: values.sharedPostId,
     replyTargetId: values.replyTargetId,
-    replyTargetIri: values.replyTargetIri,
+    replyTargetIri:
+      values.replyTargetIri ??
+      (await fixtureReplyTargetIri(tx, values.replyTargetId)),
     quotedPostId: values.quotedPostId,
     linkId: values.link?.id,
     linkUrl: values.link?.url,
@@ -380,6 +394,7 @@ export async function insertRemotePost(
     actorId: values.actorId,
     sharedPostId: values.sharedPostId,
     replyTargetId: values.replyTargetId,
+    replyTargetIri: await fixtureReplyTargetIri(tx, values.replyTargetId),
     quotedPostId: values.quotedPostId,
     linkId: values.link?.id,
     linkUrl: values.link?.url,
