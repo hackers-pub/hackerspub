@@ -877,7 +877,13 @@ export async function persistPost(
   });
   // Direct visibility and notifications both use the stored mention edges.
   // Addressing alone can establish an audience, without a tag in the body.
-  if (allowUnresolved && declaredReplyTarget != null && recipients.size > 0) {
+  if (
+    fetchRemote &&
+    visibility === "direct" &&
+    !voteWithoutBody &&
+    declaredReplyTarget != null &&
+    recipients.size > 0
+  ) {
     const addressed = await db.query.actorTable.findMany({
       where: { accountId: { isNotNull: true }, iri: { in: [...recipients] } },
     });
