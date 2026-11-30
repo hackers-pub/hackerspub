@@ -128,12 +128,12 @@ msgid "{0, plural, one {Regenerated invitations for # account.} other {Regenerat
 msgstr "{0, plural, other {#件のアカウントに招待状を再付与しました。}}"
 
 #. placeholder {0}: hiddenCount()
-#: src/components/PermalinkThread.tsx:504
+#: src/components/PermalinkThread.tsx:528
 msgid "{0, plural, one {Show # more post} other {Show # more posts}}"
 msgstr "{0, plural, other {コンテンツをあと#件表示}}"
 
 #. placeholder {0}: subtreeSize()
-#: src/components/PermalinkThread.tsx:790
+#: src/components/PermalinkThread.tsx:814
 msgid "{0, plural, one {Show # reply} other {Show # replies}}"
 msgstr "{0, plural, other {返信を#件表示}}"
 
@@ -1427,7 +1427,7 @@ msgid "Continue in browser"
 msgstr "ブラウザで続ける"
 
 #: src/components/NewsDiscussionThread.tsx:916
-#: src/components/PermalinkThread.tsx:1046
+#: src/components/PermalinkThread.tsx:1070
 msgid "Continue this thread"
 msgstr "このスレッドの続きを見る"
 
@@ -2314,7 +2314,7 @@ msgstr "引用の追加読み込みに失敗しました。再試行するには
 msgid "Failed to load more reactors; click to retry"
 msgstr "リアクターの追加読み込みに失敗しました。再試行するにはクリックしてください"
 
-#: src/components/PermalinkThread.tsx:708
+#: src/components/PermalinkThread.tsx:732
 msgid "Failed to load more replies; click to retry"
 msgstr "返信の読み込みに失敗しました。クリックして再試行してください"
 
@@ -2914,7 +2914,7 @@ msgstr "招待ツリーから非表示にする"
 #~ msgid "Hide preview"
 #~ msgstr "プレビューを隠す"
 
-#: src/components/PermalinkThread.tsx:805
+#: src/components/PermalinkThread.tsx:829
 msgid "Hide replies"
 msgstr "返信を隠す"
 
@@ -3342,7 +3342,7 @@ msgstr "引用をもっと読み込む"
 #~ msgstr "リアクターをもっと読み込む (+{0})"
 
 #: src/components/NewsDiscussionThread.tsx:437
-#: src/components/PermalinkThread.tsx:711
+#: src/components/PermalinkThread.tsx:735
 msgid "Load more replies"
 msgstr "返信をもっと読み込む"
 
@@ -3421,7 +3421,7 @@ msgid "Loading more reactors…"
 msgstr "リアクターを読み込み中…"
 
 #: src/components/NewsDiscussionThread.tsx:436
-#: src/components/PermalinkThread.tsx:705
+#: src/components/PermalinkThread.tsx:729
 msgid "Loading more replies…"
 msgstr "返信を読み込み中…"
 
@@ -5506,7 +5506,7 @@ msgstr "{MAX_MEDIA} 枚の上限に達したため、一部の画像をスキッ
 msgid "Some locally saved images are no longer available and were removed from the draft."
 msgstr "ローカルに保存された一部の画像は利用できなくなったため、下書きから削除されました。"
 
-#: src/components/PermalinkThread.tsx:517
+#: src/components/PermalinkThread.tsx:541
 msgid "Some posts in this thread cannot be shown."
 msgstr "このスレッドの一部のコンテンツは表示できません。"
 
@@ -5910,6 +5910,11 @@ msgstr "お探しのページは存在しないか、移動された可能性が
 #: src/routes/(root)/[handle]/settings/passkeys.tsx:346
 msgid "The passkey has been successfully revoked."
 msgstr "パスキーを正常に取り消しました。"
+
+#: src/components/PermalinkThread.tsx:503
+#: src/components/PermalinkThread.tsx:514
+msgid "The post this replies to cannot be shown."
+msgstr "返信先のコンテンツを表示できません。"
 
 #: src/routes/(root)/[handle]/settings/account.tsx:1726
 msgid "The previous account could not be added. Please try again."
@@ -6599,7 +6604,7 @@ msgstr "すべての下書きを表示 →"
 msgid "View article analytics"
 msgstr "記事の分析を見る"
 
-#: src/components/PermalinkThread.tsx:543
+#: src/components/PermalinkThread.tsx:567
 msgid "View earlier posts in this thread"
 msgstr "このスレッドの以前のコンテンツを表示"
 

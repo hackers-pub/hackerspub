@@ -27,7 +27,10 @@ import {
   persistPost,
   persistSharedPost,
 } from "./post/remote.ts";
-import { getAllowedQuoteTargetForActor } from "./post/visibility.ts";
+import {
+  getAllowedQuoteTargetForActor,
+  getPostVisibilityFilter,
+} from "./post/visibility.ts";
 import {
   actorTable,
   instanceTable,
@@ -974,6 +977,67 @@ for (const name of ["Error", "jsonld.OptionsError"]) {
     });
   });
 }
+
+test("persistPost() keeps address-only recipients when refreshing an inline direct reply", async () => {
+  await withRollback(async (tx) => {
+    const sender = await insertRemoteActor(tx, {
+      username: "inlinedirectsender",
+      name: "Inline direct sender",
+      host: "remote.example",
+    });
+    const { actor: recipient } = await insertAccountWithActor(tx, {
+      username: "inlinedirectrecipient",
+      name: "Inline direct recipient",
+      email: "inlinedirectrecipient@example.com",
+    });
+    const parentIri = new URL(
+      "https://remote.example/objects/inline-direct-parent",
+    );
+    const childIri = new URL(
+      "https://remote.example/objects/inline-direct-child",
+    );
+    const attribution = new URL(sender.iri);
+    const parent = new Note({
+      id: parentIri,
+      attribution,
+      to: PUBLIC_COLLECTION,
+      content: "Parent",
+    });
+    const reply = new Note({
+      id: childIri,
+      attribution,
+      to: new URL(recipient.iri),
+      content: "Addressed reply",
+      replyTarget: parentIri,
+    });
+    const ctx = createFedCtx(tx);
+    const savedParent = await persistPost(ctx, parent);
+    const savedReply = await persistPost(ctx, reply, {
+      allowUnresolvedDirectReply: true,
+    });
+    assert.ok(savedParent && savedReply);
+
+    await persistPost(
+      ctx,
+      parent.clone({
+        replies: new Collection({
+          id: new URL(`${parentIri.href}/replies`),
+          totalItems: 1,
+          items: [reply.clone({ content: "Updated inline reply" })],
+        }),
+      }),
+      { replies: true },
+    );
+
+    const refreshed = await tx.query.postTable.findFirst({
+      where: { iri: childIri.href, ...getPostVisibilityFilter(recipient) },
+    });
+    assert.ok(refreshed);
+    assert.equal(refreshed.id, savedReply.id);
+    assert.equal(refreshed.replyTargetId, savedParent.id);
+    assert.match(refreshed.contentHtml, /Updated inline reply/);
+  });
+});
 
 test("persistPost() keeps a post when inline replies traversal fails", async () => {
   await withRollback(async (tx) => {
@@ -2360,5 +2424,108 @@ test("persistPost() drops an authorized quote of a censored post", async () => {
     // The valid authorization must not override the censorship.
     assert.equal(persisted.quotedPost, null);
     assert.equal(persisted.quoteAuthorizationIri, null);
+  });
+});
+
+test("persistPost() preserves a linked reply target when an update omits it", async () => {
+  await withRollback(async (tx) => {
+    const author = await insertRemoteActor(tx, {
+      username: "replywriter",
+      name: "Reply writer",
+      host: "remote.example",
+    });
+    const parent = await insertRemotePost(tx, {
+      actorId: author.id,
+      contentHtml: "<p>Parent</p>",
+    });
+    const id = new URL("https://remote.example/posts/linked-reply");
+    const context = createFedCtx(tx);
+    const reply = new Note({
+      id,
+      attribution: new URL(author.iri),
+      to: PUBLIC_COLLECTION,
+      content: "Reply",
+      replyTarget: new URL(parent.iri),
+    });
+
+    const persisted = await persistPost(context, reply, { fetchRemote: false });
+    assert.equal(persisted?.replyTargetId, parent.id);
+    assert.equal(persisted?.replyTargetIri, parent.iri);
+
+    await persistPost(
+      context,
+      new Note({
+        id,
+        attribution: new URL(author.iri),
+        to: PUBLIC_COLLECTION,
+        content: "Edited reply",
+      }),
+    );
+    const updated = await tx.query.postTable.findFirst({
+      where: { iri: id.href },
+    });
+    assert.equal(updated?.contentHtml, "Edited reply");
+    assert.equal(updated?.replyTargetId, parent.id);
+    assert.equal(updated?.replyTargetIri, parent.iri);
+  });
+});
+
+test("linked reply target IRIs follow parent changes and survive deletion", async () => {
+  await withRollback(async (tx) => {
+    const author = await insertRemoteActor(tx, {
+      username: "replyrelations",
+      name: "Reply relations",
+      host: "remote.example",
+    });
+    const parent = await insertRemotePost(tx, {
+      actorId: author.id,
+      contentHtml: "<p>Parent</p>",
+    });
+    const child = await insertRemotePost(tx, {
+      actorId: author.id,
+      contentHtml: "<p>Reply</p>",
+      replyTargetId: parent.id,
+    });
+    assert.equal(child.replyTargetIri, parent.iri);
+
+    for (const iri of [null, "https://remote.example/wrong-parent"]) {
+      await assert.rejects(
+        tx.transaction(async (savepoint) => {
+          await savepoint
+            .update(postTable)
+            .set({ replyTargetIri: iri })
+            .where(eq(postTable.id, child.id));
+        }),
+        (error: unknown) => {
+          const cause = error instanceof Error ? error.cause : undefined;
+          return (
+            cause instanceof Error &&
+            "constraint_name" in cause &&
+            cause.constraint_name ===
+              (iri == null
+                ? "post_reply_target_iri_check"
+                : "post_reply_target_pair_fk")
+          );
+        },
+      );
+    }
+
+    const canonicalIri = "https://remote.example/revised-parent";
+    await tx
+      .update(postTable)
+      .set({ iri: canonicalIri })
+      .where(eq(postTable.id, parent.id));
+    const linked = await tx.query.postTable.findFirst({
+      where: { id: child.id },
+    });
+    assert.equal(linked?.replyTargetId, parent.id);
+    assert.equal(linked?.replyTargetIri, canonicalIri);
+
+    await tx.delete(postTable).where(eq(postTable.id, parent.id));
+    const unlinked = await tx.query.postTable.findFirst({
+      where: { id: child.id },
+    });
+    assert.equal(unlinked?.replyTargetId, null);
+    assert.equal(unlinked?.replyTargetIri, canonicalIri);
   });
 });

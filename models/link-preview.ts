@@ -158,6 +158,7 @@ export async function repairBrokenLinkPreviews(
       post.type === "Article" &&
       (post.visibility === "public" || post.visibility === "unlisted") &&
       post.replyTargetId == null &&
+      post.replyTargetIri == null &&
       post.quotedPostId == null
     ) {
       unresolvedPosts++;

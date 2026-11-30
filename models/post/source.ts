@@ -7,6 +7,7 @@ import {
   getOriginalArticleContent,
 } from "../article-source.ts";
 import type { ApplicationContext } from "../context.ts";
+import { runInTransaction } from "../db.ts";
 import { extractExternalLinks } from "../html.ts";
 import { persistPostLink } from "../link-preview.ts";
 import { getMissingArticleMediumLabel, renderMarkup } from "../markup.ts";
@@ -35,6 +36,7 @@ import {
   quoteAuthorizationTable,
 } from "../schema.ts";
 import { generateUuidV7 } from "../uuid.ts";
+import { lockReplyTargetIri } from "./core.ts";
 import { updateQuotesCount } from "./engagement.ts";
 import {
   createTargetPostUpdatedNotifications,
@@ -48,6 +50,13 @@ import {
 } from "./visibility.ts";
 
 const logger = getLogger(["hackerspub", "models", "post", "source"]);
+
+export class ReplyTargetUnavailableError extends Error {
+  constructor() {
+    super("The reply target is no longer available.");
+    this.name = "ReplyTargetUnavailableError";
+  }
+}
 
 type NoteSourceMediumWithMedium = NoteSourceMedium & { medium: Medium };
 
@@ -317,7 +326,6 @@ export async function syncPostFromNoteSource(
     ),
     actorId: actor.id,
     noteSourceId: noteSource.id,
-    replyTargetId: relations.replyTarget?.id,
     quotedPostId,
     quoteAuthorizationIri,
     quoteTargetState,
@@ -345,16 +353,28 @@ export async function syncPostFromNoteSource(
     updated: noteSource.updated,
     published: noteSource.published,
   };
-  const rows = await db
-    .insert(postTable)
-    .values({ id, ...values })
-    .onConflictDoUpdate({
-      target: postTable.noteSourceId,
-      set: values,
-      setWhere: eq(postTable.noteSourceId, noteSource.id),
-    })
-    .returning();
-  const post = rows[0];
+  const post = await runInTransaction(db, async (tx) => {
+    const replyTargetId = relations.replyTarget?.id;
+    const replyTargetIri =
+      replyTargetId == null
+        ? undefined
+        : await lockReplyTargetIri(tx, replyTargetId);
+    if (replyTargetId != null && replyTargetIri == null) {
+      throw new ReplyTargetUnavailableError();
+    }
+    const postValues = { ...values, replyTargetId, replyTargetIri };
+    const [post] = await tx
+      .insert(postTable)
+      .values({ id, ...postValues })
+      .onConflictDoUpdate({
+        target: postTable.noteSourceId,
+        set: postValues,
+        setWhere: eq(postTable.noteSourceId, noteSource.id),
+      })
+      .returning();
+    return post;
+  });
+  if (post == null) return undefined;
   await createTargetPostUpdatedNotifications(db, existingPost, post, actor);
   if (post.quoteAuthorizationIri != null && quotedPost != null) {
     await db

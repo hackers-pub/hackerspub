@@ -1698,9 +1698,10 @@ export const postTable = pgTable(
     sharedPostId: uuid("shared_post_id")
       .$type<Uuid>()
       .references((): AnyPgColumn => postTable.id, { onDelete: "cascade" }),
-    replyTargetId: uuid("reply_target_id")
-      .$type<Uuid>()
-      .references((): AnyPgColumn => postTable.id, { onDelete: "set null" }),
+    replyTargetId: uuid("reply_target_id").$type<Uuid>(),
+    // The composite foreign key is declared in SQL. Drizzle cannot express
+    // ON DELETE SET NULL for just the ID column.
+    replyTargetIri: text("reply_target_iri"),
     quotedPostId: uuid("quoted_post_id")
       .$type<Uuid>()
       .references((): AnyPgColumn => postTable.id, { onDelete: "set null" }),
@@ -1751,6 +1752,7 @@ export const postTable = pgTable(
   (table) => [
     unique().on(table.id, table.actorId),
     unique().on(table.actorId, table.sharedPostId),
+    uniqueIndex("idx_post_id_iri").on(table.id, table.iri),
     check(
       "post_article_source_id_check",
       sql`${table.type} = 'Article' OR ${table.articleSourceId} IS NULL`,
@@ -1760,8 +1762,13 @@ export const postTable = pgTable(
       sql`${table.type} IN ('Note', 'Question') OR ${table.noteSourceId} IS NULL`,
     ),
     check(
-      "post_shared_post_id_reply_target_id_check",
-      sql`${table.sharedPostId} IS NULL OR ${table.replyTargetId} IS NULL`,
+      "post_reply_target_iri_check",
+      sql`${table.replyTargetId} IS NULL OR ${table.replyTargetIri} IS NOT NULL`,
+    ),
+    check(
+      "post_share_reply_target_check",
+      sql`${table.sharedPostId} IS NULL OR
+          (${table.replyTargetId} IS NULL AND ${table.replyTargetIri} IS NULL)`,
     ),
     check(
       "post_reactions_acounts_check",

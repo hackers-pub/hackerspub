@@ -1,6 +1,7 @@
 import * as vocab from "@fedify/vocab";
-import { sql } from "drizzle-orm";
-import type { Database } from "../db.ts";
+import { eq, sql } from "drizzle-orm";
+import type { Database, Transaction } from "../db.ts";
+import { postTable } from "../schema.ts";
 import type {
   Account,
   Actor,
@@ -33,6 +34,18 @@ export function isArticleLike(
     post.type === "Article" ||
     (post.name != null && post.actor.instance.software !== "nodebb")
   );
+}
+
+export async function lockReplyTargetIri(
+  tx: Transaction,
+  id: Uuid,
+): Promise<string | undefined> {
+  const [target] = await tx
+    .select({ iri: postTable.iri })
+    .from(postTable)
+    .where(eq(postTable.id, id))
+    .for("key share");
+  return target?.iri;
 }
 
 export function getPersistedPost(

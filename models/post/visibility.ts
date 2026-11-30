@@ -27,6 +27,21 @@ export type QuotePolicyPost = Post & {
   mentions: Mention[];
 };
 
+export function classifyRemotePostVisibility(
+  to: Set<string>,
+  cc: ReadonlySet<string>,
+  mentions: Set<string>,
+  followersUrl?: string | null,
+): PostVisibility {
+  if (to.has(PUBLIC_COLLECTION.href)) return "public";
+  if (cc.has(PUBLIC_COLLECTION.href)) return "unlisted";
+  const recipients = to.union(cc);
+  if (!mentions.isSubsetOf(recipients)) return "none";
+  return followersUrl != null && recipients.has(followersUrl)
+    ? "followers"
+    : "direct";
+}
+
 const maxQuoteShareChainDepth = 16;
 
 export function normalizeQuotePolicyForVisibility(

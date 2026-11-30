@@ -691,6 +691,171 @@ contracts.
 
 [Fedify's task documentation]: https://fedify.dev/manual/tasks
 
+### Reply target IRI cutover
+
+The reply target IRI rollout has separate read and write phases. Keep the
+existing single-column reply target foreign key through the backfill and
+validation.
+
+Prepare the reader and paired-writer artifacts from the source commits below
+before scheduling the cutover. The commands use the original source SHAs.
+A merge commit keeps them reachable from `main`. If using a squash or rebase
+merge, fetch the PR branch and retain refs to these source commits in the
+deployment repository before merging. When the changes land in one merge,
+the main branch image workflow publishes the final image. Build the two
+intermediate images from these source commits with the repository's Dockerfile
+and its `GIT_COMMIT` build argument if you deploy images. Keep the
+paired-writer artifact for rollback. A final-release Compose stack waits for
+the strict migration, so complete the database cutover before starting that
+stack.
+
+1.  Use reader commit `d000c249d94e883f5953406b71b4c8445116df48`, whose last
+    migration is `20261130125029_add_reply_target_iri`. On a large deployment,
+    prebuild the unique index before running the migration. The migration
+    checks the existing index's definition and validity. The composite
+    index has a slightly tighter entry-size limit than the existing IRI-only
+    index. An oversized existing value must be investigated before proceeding.
+    After rollout, the same limit can reject a new post with an oversized IRI,
+    including a top-level post.
+
+    ~~~~ sql
+    CREATE UNIQUE INDEX CONCURRENTLY idx_post_id_iri ON post (id, iri);
+    ~~~~
+
+    With the deployment's database connection available in the environment,
+    run the additive migration from that checkout.
+
+    ~~~~ bash
+    git worktree add --detach ../hackerspub-reply-readers d000c249d94e883f5953406b71b4c8445116df48
+    cd ../hackerspub-reply-readers
+    mise install
+    mise run migrate
+    ~~~~
+
+2.  Deploy readers that understand IRI-only replies everywhere before
+    allowing writers to store these rows. Drain application and worker
+    processes that write only the ID. While transitioning to paired-writer
+    commit `4eb10a8461181b30dfea483de338df83159ee45e`, pause reply relationship
+    changes, parent deletes (including cascades), and parent IRI changes.
+    Keep the pause through strict validation and removal of the old foreign
+    key.
+
+3.  Backfill from the existing relationship. This SQL is safe to run again.
+    A missing ID means the current database cannot identify the former
+    parent. Measure backfill and constraint validation in a staging copy
+    before scheduling the production write pause.
+
+    ~~~~ sql
+    UPDATE post AS child
+    SET reply_target_iri = parent.iri
+    FROM post AS parent
+    WHERE child.reply_target_id = parent.id
+      AND child.reply_target_iri IS DISTINCT FROM parent.iri;
+    ~~~~
+
+4.  From the final release, run the strict migration using a connection with
+    `hackerspub.reply_target_iri_cutover=ready` after confirming the old
+    writers are stopped. This explicit opt-in is required on a DB containing
+    posts. The migration refuses to proceed if a linked row still has an
+    absent or mismatched IRI. The strict migration holds an exclusive
+    lock on `post` through validation, so post reads also wait while it
+    runs. The lock timeout limits acquisition time. Schedule the read
+    outage using the validation time measured in staging.
+
+    ~~~~ bash
+    mise exec -- node -e '
+      const { spawnSync } = require("node:child_process")
+      const original = process.env.DATABASE_URL
+      const hash = original.indexOf("#")
+      const base = hash < 0 ? original : original.slice(0, hash)
+      const fragment = hash < 0 ? "" : original.slice(hash)
+      const query = base.indexOf("?")
+      const location = query < 0 ? base : base.slice(0, query)
+      const params = new URLSearchParams(query < 0 ? "" : base.slice(query + 1))
+      const flag = "-c hackerspub.reply_target_iri_cutover=ready"
+      params.set("options", [params.get("options"), flag].filter(Boolean).join(" "))
+      const child = spawnSync(process.execPath, ["node_modules/drizzle-kit/bin.cjs", "migrate"], {
+        env: { ...process.env, DATABASE_URL: location + "?" + params + fragment },
+        stdio: "inherit",
+      })
+      if (child.error) throw child.error
+      process.exitCode = child.status ?? 1
+    '
+    ~~~~
+
+5.  Verify the foreign key's deletion column and validation state, then
+    resume writes and deploy the inbox recovery and web UI.
+
+    ~~~~ sql
+    SELECT convalidated, pg_get_constraintdef(oid)
+    FROM pg_constraint
+    WHERE conrelid = 'post'::regclass AND conname = 'post_reply_target_pair_fk';
+    ~~~~
+
+    The result must include `ON DELETE SET NULL (reply_target_id)` and
+    `ON UPDATE CASCADE`. The SQL migration owns the composite foreign key
+    because Drizzle's schema builder cannot express the deletion column.
+    Apply migrations when provisioning a database.
+
+Roll back to the paired-writer artifact from
+`4eb10a8461181b30dfea483de338df83159ee45e`, which understands IRI-only replies.
+This keeps the strict constraints and the stored IRIs in place. An emergency
+rollback to an ID-only writer requires keeping compatible readers and pausing
+the relationship and parent mutations from step 2. Restore the ID-only
+constraints in one transaction and retain the IRI column.
+
+~~~~ sql
+BEGIN;
+ALTER TABLE "post"
+  DROP CONSTRAINT "post_reply_target_pair_fk",
+  DROP CONSTRAINT "post_reply_target_iri_check",
+  DROP CONSTRAINT "post_share_reply_target_check",
+  ADD CONSTRAINT "post_reply_target_id_post_id_fk"
+    FOREIGN KEY ("reply_target_id") REFERENCES "post" ("id")
+    ON DELETE SET NULL ON UPDATE NO ACTION,
+  ADD CONSTRAINT "post_shared_post_id_reply_target_id_check"
+    CHECK ("shared_post_id" IS NULL OR "reply_target_id" IS NULL);
+COMMIT;
+~~~~
+
+On re-entry, repeat the writer drain and backfill, then reapply the strict
+SQL in a transaction on an opted-in connection. The migration runner will
+already have recorded it.
+
+#### Upgrade an existing Docker Compose database
+
+Run these commands from the updated checkout using the same Compose project
+name and files as the running stack. Keep its database volume. Pause external
+post writers as described above before beginning.
+
+~~~~ bash
+docker compose stop graphql protocol graphql-worker
+docker compose up -d --wait db
+git worktree add --detach ../hackerspub-reply-readers d000c249d94e883f5953406b71b4c8445116df48
+docker compose run --rm --no-deps -T \
+  -v "$(realpath ../hackerspub-reply-readers/drizzle):/app/drizzle:ro,Z" \
+  migration mise run migrate
+docker compose run --rm --no-deps -T db \
+  sh -ec 'export PGPASSWORD="$POSTGRES_PASSWORD"; exec psql -h db -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1' <<'SQL'
+UPDATE post AS child
+SET reply_target_iri = parent.iri
+FROM post AS parent
+WHERE child.reply_target_id = parent.id
+  AND child.reply_target_iri IS DISTINCT FROM parent.iri;
+SQL
+~~~~
+
+The one-off migration container uses the current checkout's application and
+the reader checkout's migration directory. The one-off PostgreSQL client uses
+the bundled database service's credentials from its environment. Both
+containers reach `db` over the existing Compose network.
+
+For the strict migration, run the full command in step 4 with
+`docker compose run --rm --no-deps -T migration` before `mise exec`.
+Verify the constraint in step 5 using the database client above. Then run
+`docker compose up -d` to start the stack on the current checkout. The normal
+startup command also provisions a fresh database with an empty volume.
+
 ### Scheduled worker tasks
 
 Croner remains the UTC trigger. Six schedules persist `scheduled.worker.v1`

@@ -46,6 +46,12 @@ test("getActorStats() counts notes, replies, shares, and articles", async () => 
       replyTargetId: note.id,
       published: new Date("2026-04-15T01:00:00.000Z"),
     });
+    await insertNotePost(tx, {
+      account: author.account,
+      content: "Reply with an unresolved parent",
+      replyTargetIri: "https://remote.example/posts/unresolved",
+      published,
+    });
 
     const articleSourceId = generateUuidV7();
     await tx.insert(articleSourceTable).values({
@@ -96,9 +102,9 @@ test("getActorStats() counts notes, replies, shares, and articles", async () => 
     const stats = await getActorStats(tx, author.actor.id);
 
     assert.deepEqual(stats, {
-      total: 4,
+      total: 5,
       notes: 1,
-      notesWithReplies: 2,
+      notesWithReplies: 3,
       shares: 1,
       articles: 1,
     });

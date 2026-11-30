@@ -127,6 +127,7 @@ const PermalinkThreadPostFragment = graphql`
     ... on Article {
       sourceId
     }
+    reply
     replyTarget(actingAccountId: $actingAccountId) {
       id
     }
@@ -136,6 +137,7 @@ const PermalinkThreadPostFragment = graphql`
       edges {
         node {
           id
+          reply
           replyTarget(actingAccountId: $actingAccountId) {
             id
           }
@@ -449,6 +451,14 @@ function PermalinkAncestors(props: PermalinkAncestorsProps) {
       (props.post.ancestors?.pageInfo.hasNextPage ?? false)
     );
   });
+  const parentUnavailable = createMemo(() => {
+    const ancestors = props.post.ancestors;
+    if (ancestors == null || ancestors.pageInfo.hasNextPage) return false;
+    const first = chain()[0];
+    return first == null
+      ? props.post.reply && props.focusedReplyTargetId == null
+      : first.reply && first.replyTarget == null;
+  });
   const collapsed = createMemo(
     () => !expanded() && chain().length > ANCESTOR_COLLAPSE_THRESHOLD,
   );
@@ -485,10 +495,24 @@ function PermalinkAncestors(props: PermalinkAncestorsProps) {
   };
 
   return (
-    <Show when={chain().length > 0}>
+    <Show
+      when={chain().length > 0}
+      fallback={
+        <Show when={parentUnavailable()}>
+          <p class="px-4 pb-2 text-sm text-muted-foreground">
+            {t`The post this replies to cannot be shown.`}
+          </p>
+        </Show>
+      }
+    >
       <div class="border-x border-t rounded-t-xl overflow-hidden">
         <Show when={hasMoreAbove()}>
           <EarlierPostsLink $post={chain()[0]} />
+        </Show>
+        <Show when={parentUnavailable()}>
+          <p class="border-b px-4 py-2.5 text-sm text-muted-foreground">
+            {t`The post this replies to cannot be shown.`}
+          </p>
         </Show>
         <For each={visibleRows()}>
           {(row, index) => (

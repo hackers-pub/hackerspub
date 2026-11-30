@@ -13,9 +13,17 @@ import type { ApplicationContext } from "./context.ts";
 import { toDate } from "./date.ts";
 import type { Database, Transaction } from "./db.ts";
 import { createPollEndedNotification } from "./notification.ts";
-import { getPersistedPost } from "./post/core.ts";
+import { getPersistedPost, isPostObject } from "./post/core.ts";
 import { persistPost } from "./post/remote.ts";
-import { isPostVisibleTo } from "./post/visibility.ts";
+import {
+  PERSIST_POST_OVERALL_BUDGET_MS,
+  REMOTE_FETCH_TIMEOUT_MS,
+  withDocumentLoaderTimeout,
+} from "./post/remote-fetch.ts";
+import {
+  classifyRemotePostVisibility,
+  isPostVisibleTo,
+} from "./post/visibility.ts";
 import { transactional } from "./tx.ts";
 import {
   type Account,
@@ -30,6 +38,7 @@ import {
   pollTable,
   type PollVote,
   pollVoteTable,
+  type Post,
   postTable,
 } from "./schema.ts";
 import type { Uuid } from "./uuid.ts";
@@ -297,6 +306,7 @@ export async function persistPollOption(
 export interface PersistPollVoteResult {
   attempted: boolean;
   vote?: PollVote;
+  unavailableReplyTarget?: boolean;
 }
 
 export async function persistPollVote(
@@ -316,10 +326,13 @@ export async function persistPollVoteResult(
   options: {
     contextLoader?: DocumentLoader;
     documentLoader?: DocumentLoader;
+    allowUnresolvedDirectReply?: boolean;
+    cachedReplyTarget?: Pick<Post, "id" | "type">;
   } = {},
 ): Promise<PersistPollVoteResult> {
+  const declaredReplyTarget = note.replyTargetId;
   if (
-    note.replyTargetId == null ||
+    (declaredReplyTarget == null && options.cachedReplyTarget == null) ||
     note.attributionId == null ||
     note.name == null
   ) {
@@ -334,33 +347,118 @@ export async function persistPollVoteResult(
   if (await isCachedActorFederationBlocked(db, note.attributionId)) {
     return { attempted: true };
   }
-  let post = await getPersistedPost(db, note.replyTargetId);
+  if (options.allowUnresolvedDirectReply && note.id != null) {
+    // Keep the original post classification on subsequent deliveries of the
+    // same Note, even when its poll parent has since become reachable.
+    const stored = await db.query.postTable.findFirst({
+      columns: { replyTargetId: true, replyTargetIri: true },
+      where: { iri: note.id.href, type: "Note", visibility: "direct" },
+      with: { actor: { columns: { iri: true } } },
+    });
+    if (
+      stored?.actor.iri === note.attributionId.href &&
+      (stored.replyTargetId != null || stored.replyTargetIri != null)
+    ) {
+      return { attempted: false };
+    }
+  }
+  const to = new Set(note.toIds.map((id) => id.href));
+  const cc = new Set(note.ccIds.map((id) => id.href));
+  const directReplyCandidate =
+    options.allowUnresolvedDirectReply &&
+    hasReplyContent &&
+    !to.has(vocab.PUBLIC_COLLECTION.href) &&
+    !cc.has(vocab.PUBLIC_COLLECTION.href);
+  const safeLookup = directReplyCandidate
+    ? {
+        contextLoader: options.contextLoader,
+        documentLoader: withDocumentLoaderTimeout(
+          options.documentLoader ?? ctx.documentLoader,
+          REMOTE_FETCH_TIMEOUT_MS,
+          AbortSignal.timeout(PERSIST_POST_OVERALL_BUDGET_MS),
+        ),
+        suppressError: true,
+      }
+    : undefined;
+  const directReply = async (followersUrl: string | null | undefined) => {
+    if (safeLookup == null) return false;
+    const mentions = new Set<string>();
+    for await (const tag of note.getTags(safeLookup)) {
+      if (tag instanceof vocab.Mention && tag.href != null) {
+        mentions.add(tag.href.href);
+      }
+    }
+    return (
+      classifyRemotePostVisibility(to, cc, mentions, followersUrl) === "direct"
+    );
+  };
+  let post =
+    options.cachedReplyTarget ??
+    (declaredReplyTarget == null
+      ? undefined
+      : await getPersistedPost(db, declaredReplyTarget));
   let persistedRemotePollWithVotersCount = false;
   let persistedRemotePollWithOptionVotesCount = false;
   let targetIsQuestion = post?.type === "Question";
   if (post == null) {
-    const question = await note.getReplyTarget(options);
-    if (!(question instanceof vocab.Question)) return { attempted: false };
+    let recoverUnavailableParent = false;
+    if (safeLookup != null) {
+      const cachedActor = await getPersistedActor(db, note.attributionId);
+      const attributedActor =
+        cachedActor == null ? await note.getAttribution(safeLookup) : undefined;
+      if (cachedActor != null || vocab.isActor(attributedActor)) {
+        recoverUnavailableParent = await directReply(
+          cachedActor == null && vocab.isActor(attributedActor)
+            ? attributedActor.followersId?.href
+            : cachedActor?.followersUrl,
+        );
+      }
+    }
+    const lookupOptions =
+      (recoverUnavailableParent ? safeLookup : undefined) ?? options;
+    let question = await note.getReplyTarget(lookupOptions);
+    if (question == null && recoverUnavailableParent) {
+      // Keep the retry in the vote classifier so a recovered Question is
+      // checked before the inbox can store the Note as an ordinary reply.
+      question = await note.getReplyTarget(lookupOptions);
+    }
+    if (!(question instanceof vocab.Question)) {
+      return {
+        attempted: false,
+        unavailableReplyTarget:
+          recoverUnavailableParent && !isPostObject(question),
+      };
+    }
     targetIsQuestion = true;
     // A newly fetched remote Question may already include this vote in its
-    // aggregate counts, so preserve those counts instead of incrementing them
-    // again after inserting the local vote row.
+    // aggregate counts, so preserve those counts when saving the vote.
+    const matchingOption = await findRemoteVoteOption(question, voteName);
     persistedRemotePollWithVotersCount = question.voters != null;
-    persistedRemotePollWithOptionVotesCount = await hasRemoteOptionVotesCount(
-      question,
-      voteName,
-    );
-    post = await persistPost(ctx, question, options);
-    if (post == null) return { attempted: true };
+    persistedRemotePollWithOptionVotesCount =
+      (await matchingOption?.getReplies())?.totalItems != null;
+    post = await persistPost(ctx, question, {
+      contextLoader: options.contextLoader,
+      documentLoader: lookupOptions.documentLoader,
+    });
+    if (post == null) {
+      return recoverUnavailableParent && matchingOption == null
+        ? { attempted: false, unavailableReplyTarget: true }
+        : { attempted: true };
+    }
   }
   let actor = await getPersistedActor(db, note.attributionId);
   if (actor == null) {
     const actorObject = await note.getAttribution(options);
     if (actorObject == null) return { attempted: true };
-    actor = await persistActor(ctx, actorObject, options);
+    actor = await persistActor(ctx, actorObject, {
+      contextLoader: options.contextLoader,
+      documentLoader: options.documentLoader,
+    });
     if (actor == null) return { attempted: true };
   }
   if (isFederationBlocked(actor)) return { attempted: true };
+  const ordinaryDirectReply =
+    targetIsQuestion && (await directReply(actor.followersUrl));
   const persistVoteInTransaction = async (tx: Transaction) => {
     const [lockedPoll] = await tx
       .select()
@@ -383,15 +481,15 @@ export async function persistPollVoteResult(
         mentions: { where: { actorId: actor.id } },
       },
     });
-    if (visiblePost == null || !isPostVisibleTo(visiblePost, actor)) {
-      return { attempted: true };
-    }
+    if (visiblePost == null) return { attempted: true };
+    const visible = isPostVisibleTo(visiblePost, actor);
+    if (!visible && !ordinaryDirectReply) return { attempted: true };
 
-    const pollOptions = await tx.query.pollOptionTable.findMany({
-      where: { postId: lockedPoll.postId },
+    const option = await tx.query.pollOptionTable.findFirst({
+      where: { postId: lockedPoll.postId, title: voteName },
     });
-    const option = pollOptions.find((o) => o.title === voteName);
     if (option == null) return { attempted: !hasReplyContent };
+    if (!visible) return { attempted: true };
     if (lockedPoll.ends <= new Date()) return { attempted: true };
 
     const existingVotes = await tx.query.pollVoteTable.findMany({
@@ -440,28 +538,20 @@ export async function persistPollVoteResult(
     : await db.transaction(persistVoteInTransaction);
 }
 
-async function hasRemoteOptionVotesCount(
+export async function findRemoteVoteOption(
   question: vocab.Question,
   voteName: string,
-): Promise<boolean> {
+  options?: Parameters<vocab.Question["getInclusiveOptions"]>[0],
+): Promise<vocab.Object | undefined> {
   let hasInclusiveOptions = false;
-  for await (const option of question.getInclusiveOptions()) {
+  for await (const option of question.getInclusiveOptions(options)) {
     hasInclusiveOptions = true;
-    const title = option.name?.toString();
-    if (title === voteName) {
-      const replies = await option.getReplies();
-      return replies?.totalItems != null;
-    }
+    if (option.name?.toString() === voteName) return option;
   }
-  if (hasInclusiveOptions) return false;
-  for await (const option of question.getExclusiveOptions()) {
-    const title = option.name?.toString();
-    if (title === voteName) {
-      const replies = await option.getReplies();
-      return replies?.totalItems != null;
-    }
+  if (hasInclusiveOptions) return undefined;
+  for await (const option of question.getExclusiveOptions(options)) {
+    if (option.name?.toString() === voteName) return option;
   }
-  return false;
 }
 
 function returnedRows<T>(result: unknown): T[] {
