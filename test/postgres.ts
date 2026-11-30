@@ -243,6 +243,16 @@ export async function insertRemoteActor(
   return actor;
 }
 
+// Keep wide post fixtures below PostgreSQL's per-statement parameter limit.
+export async function insertPostFixtures(
+  tx: Transaction,
+  rows: readonly NewPost[],
+): Promise<void> {
+  for (let offset = 0; offset < rows.length; offset += 1000) {
+    await tx.insert(postTable).values(rows.slice(offset, offset + 1000));
+  }
+}
+
 export async function insertNotePost(
   tx: Transaction,
   values: {
@@ -259,6 +269,7 @@ export async function insertNotePost(
     quotesCount?: number;
     sharesCount?: number;
     replyTargetId?: Uuid;
+    replyTargetIri?: string;
     quotedPostId?: Uuid;
     sharedPostId?: Uuid;
     link?: { id: Uuid; url: string };
@@ -303,6 +314,7 @@ export async function insertNotePost(
     noteSourceId,
     sharedPostId: values.sharedPostId,
     replyTargetId: values.replyTargetId,
+    replyTargetIri: values.replyTargetIri,
     quotedPostId: values.quotedPostId,
     linkId: values.link?.id,
     linkUrl: values.link?.url,

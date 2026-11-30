@@ -66,6 +66,49 @@ interface ThreadConnectionData {
   };
 }
 
+test("Post.reply distinguishes an unresolved parent from a top-level post", async () => {
+  await withRollback(async (tx) => {
+    const author = await insertAccountWithActor(tx, {
+      username: "gqlreplytarget",
+      name: "GQL Reply Target",
+      email: "gqlreplytarget@example.com",
+    });
+    const { post: root } = await insertNotePost(tx, {
+      account: author.account,
+      content: "root",
+    });
+    const { post: reply } = await insertNotePost(tx, {
+      account: author.account,
+      content: "reply",
+    });
+    await tx
+      .update(postTable)
+      .set({ replyTargetIri: "https://remote.example/posts/unresolved" })
+      .where(eq(postTable.id, reply.id));
+
+    const result = await execute({
+      schema,
+      document: parse(`
+        query ReplyState($root: ID!, $reply: ID!) {
+          root: node(id: $root) { ... on Post { reply } }
+          child: node(id: $reply) { ... on Post { reply replyTarget { id } } }
+        }
+      `),
+      variableValues: {
+        root: encodeGlobalID("Note", root.id),
+        reply: encodeGlobalID("Note", reply.id),
+      },
+      contextValue: makeGuestContext(tx),
+      onError: "NO_PROPAGATE",
+    });
+    assert.equal(result.errors, undefined);
+    assert.deepEqual(result.data, {
+      root: { reply: false },
+      child: { reply: true, replyTarget: null },
+    });
+  });
+});
+
 test("Post.ancestors returns the visible chain nearest-first", async () => {
   await withRollback(async (tx) => {
     const author = await insertAccountWithActor(tx, {

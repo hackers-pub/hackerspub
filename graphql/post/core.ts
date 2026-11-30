@@ -1627,17 +1627,28 @@ builder.drizzleInterfaceFields(Post, (t) => ({
         : null;
     },
   }),
+  reply: t.boolean({
+    nullable: false,
+    description:
+      "Whether this post has a recorded reply target, including when " +
+      "the parent cannot be retrieved or shown to the viewer. Use " +
+      "`replyTarget` to read the parent when it is available to the viewer.",
+    select: { columns: { replyTargetId: true, replyTargetIri: true } },
+    resolve: (post) =>
+      post.replyTargetId != null || post.replyTargetIri != null,
+  }),
   replyTarget: t.field({
     type: Post,
     nullable: true,
     description:
-      "The post this post is a reply to. `null` for top-level posts, and " +
-      "also when the parent is not visible to the authenticated viewer " +
+      "The post this post is a reply to. Returns `null` for top-level posts, " +
+      "unresolved parents, and parents hidden from the viewer " +
       "(e.g., a followers-only post by an actor the viewer does not " +
       "follow, or a post whose author is hidden by a moderation " +
       "sanction), so a public reply cannot leak its private parent. A " +
       "censored parent is still returned and self-redacts its " +
-      "content-bearing fields. Pass `actingAccountId` for an " +
+      "content-bearing fields. Use `reply` to distinguish replies with " +
+      "no visible parent from top-level posts. Pass `actingAccountId` for an " +
       "organization perspective, matching the perspective of the " +
       "surrounding query.",
     args: {

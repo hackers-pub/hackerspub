@@ -1701,6 +1701,7 @@ export const postTable = pgTable(
     replyTargetId: uuid("reply_target_id")
       .$type<Uuid>()
       .references((): AnyPgColumn => postTable.id, { onDelete: "set null" }),
+    replyTargetIri: text("reply_target_iri"),
     quotedPostId: uuid("quoted_post_id")
       .$type<Uuid>()
       .references((): AnyPgColumn => postTable.id, { onDelete: "set null" }),
@@ -1751,6 +1752,7 @@ export const postTable = pgTable(
   (table) => [
     unique().on(table.id, table.actorId),
     unique().on(table.actorId, table.sharedPostId),
+    uniqueIndex("idx_post_id_iri").on(table.id, table.iri),
     check(
       "post_article_source_id_check",
       sql`${table.type} = 'Article' OR ${table.articleSourceId} IS NULL`,

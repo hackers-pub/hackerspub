@@ -13,6 +13,7 @@ import {
   insertPostLink,
   makeGuestContext,
   withRollback,
+  insertPostFixtures,
 } from "../test/postgres.ts";
 
 interface QueryPlan {
@@ -112,7 +113,8 @@ test("PostLink visibility stops after finding a visible referencing post", async
       account: author.account,
       link: { id: link.id, url: link.url },
     });
-    await tx.insert(postTable).values(
+    await insertPostFixtures(
+      tx,
       Array.from({ length: 2000 }, () => {
         const id = generateUuidV7();
         return {
@@ -131,7 +133,8 @@ test("PostLink visibility stops after finding a visible referencing post", async
       return { id, url: `https://example.com/unrelated-link/${id}` };
     });
     await tx.insert(postLinkTable).values(unrelatedLinks);
-    await tx.insert(postTable).values(
+    await insertPostFixtures(
+      tx,
       unrelatedLinks.map((other) => {
         const id = generateUuidV7();
         return {

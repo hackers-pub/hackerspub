@@ -37,6 +37,11 @@ test("getPublicTimeline() applies local and withoutShares filters", async () => 
       account: localAuthor.account,
       content: "Local public post",
     });
+    await insertNotePost(tx, {
+      account: localAuthor.account,
+      replyTargetIri: "https://remote.example/posts/unresolved",
+      published: new Date("2026-04-15T00:00:04.000Z"),
+    });
     const remoteActor = await insertRemoteActor(tx, {
       username: "publicremote",
       name: "Public Remote",

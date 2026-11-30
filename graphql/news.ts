@@ -340,6 +340,7 @@ builder.drizzleObjectFields(PostLink, (t) => ({
             { type: "Article", linkId: { in: uniqueLinkIds } },
             { sharedPostId: { isNull: true } },
             { replyTargetId: { isNull: true } },
+            { replyTargetIri: { isNull: true } },
             { quotedPostId: { isNull: true } },
             getPostVisibilityFilter(ctx.account?.actor ?? null),
             getCensoredPostExclusionFilter(ctx.account?.actor.id),

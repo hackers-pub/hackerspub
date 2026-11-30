@@ -55,6 +55,7 @@ import {
   insertReaction,
   insertRemoteActor,
   withRollback,
+  insertPostFixtures,
 } from "../test/postgres.ts";
 
 function assertAlmostEquals(
@@ -2582,7 +2583,7 @@ test("recomputeNewsScores stops stale checks after finding a public share", asyn
         url: `https://example.com/posts/${id}`,
       };
     });
-    await tx.insert(postTable).values(rows);
+    await insertPostFixtures(tx, rows);
     const originalExecute = tx.execute.bind(tx);
     let measured = 0;
     t.mock.method(

@@ -1124,7 +1124,12 @@ export async function getPublicTimeline(
         },
       },
       where: {
-        AND: [{ id: { in: candidatePostIds } }, displayFilter],
+        // Apply the unresolved-parent filter during hydration. The candidate
+        // scan can still use its covering index, and skipped rows are refilled.
+        AND: [
+          { id: { in: candidatePostIds }, replyTargetIri: { isNull: true } },
+          displayFilter,
+        ],
       },
     });
     posts.sort(

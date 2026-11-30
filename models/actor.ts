@@ -678,6 +678,7 @@ export async function getActorStats(
         sum(
           CASE WHEN ${postTable.type} = 'Note' AND
                     ${postTable.replyTargetId} IS NULL AND
+                    ${postTable.replyTargetIri} IS NULL AND
                     ${postTable.sharedPostId} IS NULL
             THEN 1
             ELSE 0

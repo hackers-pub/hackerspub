@@ -12,6 +12,7 @@ import {
   insertPostLink,
   insertRemoteActor,
   withRollback,
+  insertPostFixtures,
 } from "../test/postgres.ts";
 
 test("persistPostLink() reuses redirected links by authored URL", async () => {
@@ -110,7 +111,8 @@ test("persistPostLink() bounds rows read for a frequently shared authored URL", 
       account: author.account,
       link: { id: olderLink.id, url: authoredUrl },
     });
-    await tx.insert(postTable).values(
+    await insertPostFixtures(
+      tx,
       Array.from({ length: 2000 }, (_, index) => {
         const id = generateUuidV7();
         return {
