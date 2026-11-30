@@ -715,6 +715,8 @@ stack.
     checks the existing index's definition and validity. The composite
     index has a slightly tighter entry-size limit than the existing IRI-only
     index. An oversized existing value must be investigated before proceeding.
+    After rollout, the same limit can reject a new post with an oversized IRI,
+    including a top-level post.
 
     ~~~~ sql
     CREATE UNIQUE INDEX CONCURRENTLY idx_post_id_iri ON post (id, iri);
@@ -819,6 +821,40 @@ COMMIT;
 On re-entry, repeat the writer drain and backfill, then reapply the strict
 SQL in a transaction on an opted-in connection. The migration runner will
 already have recorded it.
+
+#### Upgrade an existing Docker Compose database
+
+Run these commands from the updated checkout using the same Compose project
+name and files as the running stack. Keep its database volume. Pause external
+post writers as described above before beginning.
+
+~~~~ bash
+docker compose stop graphql protocol graphql-worker
+docker compose up -d --wait db
+git worktree add --detach ../hackerspub-reply-readers d000c249d94e883f5953406b71b4c8445116df48
+docker compose run --rm --no-deps -T \
+  -v "$(realpath ../hackerspub-reply-readers/drizzle):/app/drizzle:ro,Z" \
+  migration mise run migrate
+docker compose run --rm --no-deps -T db \
+  sh -ec 'export PGPASSWORD="$POSTGRES_PASSWORD"; exec psql -h db -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1' <<'SQL'
+UPDATE post AS child
+SET reply_target_iri = parent.iri
+FROM post AS parent
+WHERE child.reply_target_id = parent.id
+  AND child.reply_target_iri IS DISTINCT FROM parent.iri;
+SQL
+~~~~
+
+The one-off migration container uses the current checkout's application and
+the reader checkout's migration directory. The one-off PostgreSQL client uses
+the bundled database service's credentials from its environment. Both
+containers reach `db` over the existing Compose network.
+
+For the strict migration, run the full command in step 4 with
+`docker compose run --rm --no-deps -T migration` before `mise exec`.
+Verify the constraint in step 5 using the database client above. Then run
+`docker compose up -d` to start the stack on the current checkout. The normal
+startup command also provisions a fresh database with an empty volume.
 
 ### Scheduled worker tasks
 
