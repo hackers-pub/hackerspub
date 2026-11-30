@@ -15,6 +15,7 @@ import {
 import type { Add, Remove } from "@fedify/vocab";
 import type { ContextData } from "@hackerspub/models/context";
 import type { Transaction } from "@hackerspub/models/db";
+import { getPostVisibilityFilter } from "@hackerspub/models/post/visibility";
 import {
   hashtagFollowingTable,
   type NewPost,
@@ -43,15 +44,17 @@ async function insertQuestionPoll(
   values: {
     account: Awaited<ReturnType<typeof insertAccountWithActor>>["account"];
     optionTitles: string[];
+    postId?: NewPost["id"];
+    visibility?: NewPost["visibility"];
   },
 ) {
-  const postId = generateUuidV7();
+  const postId = values.postId ?? generateUuidV7();
   const published = new Date();
   await tx.insert(postTable).values({
     id: postId,
     iri: `http://localhost/objects/${postId}`,
     type: "Question",
-    visibility: "public",
+    visibility: values.visibility ?? "public",
     actorId: values.account.actor.id,
     name: "Runtime choice",
     contentHtml: "<p>Which runtime?</p>",
@@ -352,6 +355,11 @@ test("inbox stores direct replies when their parent cannot be fetched", async ()
         }),
       ),
     );
+    const { actor: outsider } = await insertAccountWithActor(tx, {
+      username: "replyoutsider",
+      name: "Reply outsider",
+      email: "replyoutsider@example.com",
+    });
     const recipients = accounts.map(({ account }) => account);
     const replier = await insertRemoteActor(tx, {
       username: "private-replier",
@@ -380,7 +388,7 @@ test("inbox stores direct replies when their parent cannot be fetched", async ()
         content,
         name: "Named reply",
         tos: to,
-        tags: to.map((href) => new Mention({ href })),
+        tags: [new Mention({ href: to[0] })],
         replyTarget: parent,
       });
     const create = new Create({
@@ -406,6 +414,19 @@ test("inbox stores direct replies when their parent cannot be fetched", async ()
     assert.deepEqual(
       notifications.map(({ type, accountId }) => [type, accountId]).sort(),
       recipients.map(({ id }) => ["mention", id]).sort(),
+    );
+
+    for (const recipient of recipients) {
+      const visible = await tx.query.postTable.findFirst({
+        where: { id: saved.id, ...getPostVisibilityFilter(recipient.actor) },
+      });
+      assert.equal(visible?.id, saved.id);
+    }
+    assert.equal(
+      await tx.query.postTable.findFirst({
+        where: { id: saved.id, ...getPostVisibilityFilter(outsider) },
+      }),
+      undefined,
     );
 
     await onPostUpdated(
@@ -774,5 +795,139 @@ test("inbox distinguishes named replies from votes when a remote poll is unavail
       }),
       undefined,
     );
+  });
+});
+
+test("inbox stores a direct reply to a cached private poll without voting or notifying the parent author", async () => {
+  await withRollback(async (tx) => {
+    const { account: author } = await insertAccountWithActor(tx, {
+      username: "privatepollauthor",
+      name: "Private poll author",
+      email: "privatepollauthor@example.com",
+    });
+    const { account: recipient } = await insertAccountWithActor(tx, {
+      username: "privatepollrecipient",
+      name: "Private poll recipient",
+      email: "privatepollrecipient@example.com",
+    });
+    const sender = await insertRemoteActor(tx, {
+      username: "privatepollsender",
+      name: "privatepollsender",
+      host: "remote.example",
+    });
+    const poll = await insertQuestionPoll(tx, {
+      account: author,
+      optionTitles: ["Deno"],
+      visibility: "direct",
+    });
+    assert.ok(poll);
+    const ctx = createFedCtx(tx) as unknown as InboxContext<ContextData>;
+    for (const name of ["Ordinary reply", "Deno"]) {
+      const id = new URL(
+        `https://remote.example/private-poll/${generateUuidV7()}`,
+      );
+      await onPostCreated(
+        ctx,
+        new Create({
+          id: new URL(`${id.href}/create`),
+          actor: new URL(sender.iri),
+          object: new Note({
+            id,
+            attribution: new URL(sender.iri),
+            name,
+            content: "Independent audience",
+            to: new URL(recipient.actor.iri),
+            replyTarget: new URL(poll.iri),
+          }),
+        }),
+      );
+      const saved = await tx.query.postTable.findFirst({
+        where: { iri: id.href },
+      });
+      if (name === "Deno") {
+        assert.equal(saved, undefined);
+      } else {
+        assert.ok(saved);
+        assert.equal(saved.replyTargetId, poll.id);
+        const notifications = await tx.query.notificationTable.findMany({
+          where: { postId: saved.id },
+        });
+        assert.deepEqual(
+          notifications.map(({ accountId }) => accountId),
+          [recipient.id],
+        );
+      }
+    }
+    assert.equal(
+      await tx.query.pollVoteTable.findFirst({ where: { postId: poll.id } }),
+      undefined,
+    );
+  });
+});
+
+test("inbox rechecks a poll stored during an unsuccessful parent preflight", async () => {
+  await withRollback(async (tx) => {
+    const { account } = await insertAccountWithActor(tx, {
+      username: "latepoll",
+      name: "Late poll",
+      email: "latepoll@example.com",
+    });
+    const sender = await insertRemoteActor(tx, {
+      username: "latepollsender",
+      name: "latepollsender",
+      host: "remote.example",
+    });
+    for (const name of ["Deno", "Ordinary reply"]) {
+      const postId = generateUuidV7();
+      const parent = new URL(`http://localhost/objects/${postId}`);
+      let lookups = 0;
+      const documentLoader: InboxContext<ContextData>["documentLoader"] =
+        async (url) => {
+          assert.equal(url, parent.href);
+          if (++lookups === 2) {
+            await insertQuestionPoll(tx, {
+              account,
+              postId,
+              optionTitles: ["Deno"],
+            });
+          }
+          throw new Error("Parent not available from the loader");
+        };
+      const ctx = Object.assign(createFedCtx(tx), {
+        documentLoader,
+      }) as unknown as InboxContext<ContextData>;
+      const id = new URL(
+        `https://remote.example/late-poll/${generateUuidV7()}`,
+      );
+      await onPostCreated(
+        ctx,
+        new Create({
+          id: new URL(`${id.href}/create`),
+          actor: new URL(sender.iri),
+          object: new Note({
+            id,
+            attribution: new URL(sender.iri),
+            name,
+            content: "I have a preference",
+            to: new URL(account.actor.iri),
+            replyTarget: parent,
+          }),
+        }),
+      );
+      const saved = await tx.query.postTable.findFirst({
+        where: { iri: id.href },
+      });
+      const vote = await tx.query.pollVoteTable.findFirst({
+        where: { postId, actorId: sender.id },
+      });
+      assert.equal(lookups, 2);
+      if (name === "Deno") {
+        assert.equal(saved, undefined);
+        assert.equal(vote?.optionIndex, 0);
+      } else {
+        assert.equal(saved?.replyTargetId, postId);
+        assert.equal(vote, undefined);
+      }
+    }
   });
 });

@@ -86,7 +86,15 @@ export async function onPostCreated(
     if (post.replyTarget != null) {
       await updateRepliesCount(db, post.replyTarget, 1);
     }
-    if (post.replyTarget != null && post.replyTarget.actor.accountId != null) {
+    // A direct reply can name a parent outside its own audience.
+    const canNotify = (actorId: typeof post.actorId) =>
+      post.visibility !== "direct" ||
+      post.replyTargetIri == null ||
+      post.mentions.some((mention) => mention.actorId === actorId);
+    if (
+      post.replyTarget?.actor.accountId != null &&
+      canNotify(post.replyTarget.actorId)
+    ) {
       await createReplyNotification(
         db,
         post.replyTarget.actor.accountId,
@@ -94,7 +102,10 @@ export async function onPostCreated(
         post.actor,
       );
     }
-    if (post.quotedPost != null && post.quotedPost.actor.accountId != null) {
+    if (
+      post.quotedPost?.actor.accountId != null &&
+      canNotify(post.quotedPost.actorId)
+    ) {
       await createQuoteNotification(
         db,
         post.quotedPost.actor.accountId,
@@ -138,7 +149,10 @@ export async function onPostUpdated(
 async function checkInboxPollVote(
   fedCtx: InboxContext<ContextData>,
   post: PostObject,
-) {
+): Promise<{
+  attempted: boolean;
+  replyTargetLookup?: { declared: URL; unavailable: boolean };
+}> {
   const declared = post.replyTargetId;
   if (!(post instanceof Note) || declared == null) return { attempted: false };
   const vote = await persistPollVoteResult(toApplicationContext(fedCtx), post, {

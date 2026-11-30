@@ -34,7 +34,11 @@ import { type Database, runInTransaction } from "../db.ts";
 import { extractExternalLinks } from "../html.ts";
 import { persistPostMedia } from "../medium.ts";
 import { refreshNewsScores, refreshNewsScoresForPostLinks } from "../news.ts";
-import { findRemoteVoteOption, persistPoll } from "../poll.ts";
+import {
+  findRemoteVoteOption,
+  persistPoll,
+  persistPollVoteResult,
+} from "../poll.ts";
 import { getRequestWorkSignal, trackRequestWork } from "../request-work.ts";
 import {
   type Actor,
@@ -577,15 +581,31 @@ export async function persistPost(
   let replyTarget:
     | (Post & { actor: Actor & { instance: Instance } })
     | undefined;
-  if (
-    declaredReplyTarget != null &&
-    !(allowUnresolved && replyTargetLookup?.unavailable)
-  ) {
+  if (declaredReplyTarget != null) {
+    const skipRemoteLookup = allowUnresolved && replyTargetLookup?.unavailable;
     replyTarget =
       options.replyTarget?.iri === declaredReplyTarget.href
         ? options.replyTarget
-        : await getPersistedPost(db, post.replyTargetId ?? declaredReplyTarget);
-    if (replyTarget == null && shouldRecurse) {
+        : await getPersistedPost(
+            db,
+            skipRemoteLookup
+              ? declaredReplyTarget
+              : (post.replyTargetId ?? declaredReplyTarget),
+          );
+    if (
+      skipRemoteLookup &&
+      replyTarget?.type === "Question" &&
+      post instanceof vocab.Note
+    ) {
+      const vote = await persistPollVoteResult(ctx, post, {
+        contextLoader: opts.contextLoader,
+        documentLoader: opts.documentLoader,
+        allowUnresolvedDirectReply: true,
+        cachedReplyTarget: replyTarget,
+      });
+      if (vote.attempted) return;
+    }
+    if (replyTarget == null && shouldRecurse && !skipRemoteLookup) {
       const apReplyTarget = await post.getReplyTarget(opts);
       if (isPostObject(apReplyTarget)) {
         nestedPersistence = true;
@@ -855,6 +875,15 @@ export async function persistPost(
     documentLoader: opts.documentLoader,
     contextLoader: opts.contextLoader,
   });
+  // Direct visibility and notifications both use the stored mention edges.
+  // Addressing alone can establish an audience, without a tag in the body.
+  if (allowUnresolved && declaredReplyTarget != null && recipients.size > 0) {
+    const addressed = await db.query.actorTable.findMany({
+      where: { accountId: { isNotNull: true }, iri: { in: [...recipients] } },
+    });
+    const seen = new Set(mentionedActors.map(({ id }) => id));
+    mentionedActors.push(...addressed.filter(({ id }) => !seen.has(id)));
+  }
   // The row and its variants change together, and only if the stored post
   // still belongs to the same actor and is not newer than this object; a
   // concurrent persist of a newer version therefore cannot be overwritten.

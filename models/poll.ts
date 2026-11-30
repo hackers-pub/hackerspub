@@ -38,6 +38,7 @@ import {
   pollTable,
   type PollVote,
   pollVoteTable,
+  type Post,
   postTable,
 } from "./schema.ts";
 import type { Uuid } from "./uuid.ts";
@@ -326,16 +327,17 @@ export async function persistPollVoteResult(
     contextLoader?: DocumentLoader;
     documentLoader?: DocumentLoader;
     allowUnresolvedDirectReply?: boolean;
+    cachedReplyTarget?: Pick<Post, "id" | "type">;
   } = {},
 ): Promise<PersistPollVoteResult> {
+  const declaredReplyTarget = note.replyTargetId;
   if (
-    note.replyTargetId == null ||
+    (declaredReplyTarget == null && options.cachedReplyTarget == null) ||
     note.attributionId == null ||
     note.name == null
   ) {
     return { attempted: false };
   }
-  const declaredReplyTarget = note.replyTargetId;
   const voteName = note.name.toString();
   const hasReplyContent =
     note.content != null && note.content.toString().trim() !== "";
@@ -360,49 +362,60 @@ export async function persistPollVoteResult(
       return { attempted: false };
     }
   }
-  let post = await getPersistedPost(db, declaredReplyTarget);
+  const to = new Set(note.toIds.map((id) => id.href));
+  const cc = new Set(note.ccIds.map((id) => id.href));
+  const directReplyCandidate =
+    options.allowUnresolvedDirectReply &&
+    hasReplyContent &&
+    !to.has(vocab.PUBLIC_COLLECTION.href) &&
+    !cc.has(vocab.PUBLIC_COLLECTION.href);
+  const safeLookup = directReplyCandidate
+    ? {
+        contextLoader: options.contextLoader,
+        documentLoader: withDocumentLoaderTimeout(
+          options.documentLoader ?? ctx.documentLoader,
+          REMOTE_FETCH_TIMEOUT_MS,
+          AbortSignal.timeout(PERSIST_POST_OVERALL_BUDGET_MS),
+        ),
+        suppressError: true,
+      }
+    : undefined;
+  const directReply = async (followersUrl: string | null | undefined) => {
+    if (safeLookup == null) return false;
+    const mentions = new Set<string>();
+    for await (const tag of note.getTags(safeLookup)) {
+      if (tag instanceof vocab.Mention && tag.href != null) {
+        mentions.add(tag.href.href);
+      }
+    }
+    return (
+      classifyRemotePostVisibility(to, cc, mentions, followersUrl) === "direct"
+    );
+  };
+  let post =
+    options.cachedReplyTarget ??
+    (declaredReplyTarget == null
+      ? undefined
+      : await getPersistedPost(db, declaredReplyTarget));
   let persistedRemotePollWithVotersCount = false;
   let persistedRemotePollWithOptionVotesCount = false;
   let targetIsQuestion = post?.type === "Question";
   if (post == null) {
-    let lookupOptions = options;
     let recoverUnavailableParent = false;
-    const to = new Set(note.toIds.map((id) => id.href));
-    const cc = new Set(note.ccIds.map((id) => id.href));
-    if (
-      options.allowUnresolvedDirectReply &&
-      hasReplyContent &&
-      !to.has(vocab.PUBLIC_COLLECTION.href) &&
-      !cc.has(vocab.PUBLIC_COLLECTION.href)
-    ) {
-      const documentLoader = withDocumentLoaderTimeout(
-        options.documentLoader ?? ctx.documentLoader,
-        REMOTE_FETCH_TIMEOUT_MS,
-        AbortSignal.timeout(PERSIST_POST_OVERALL_BUDGET_MS),
-      );
-      const safeLookup = { ...options, documentLoader, suppressError: true };
+    if (safeLookup != null) {
       const cachedActor = await getPersistedActor(db, note.attributionId);
       const attributedActor =
         cachedActor == null ? await note.getAttribution(safeLookup) : undefined;
       if (cachedActor != null || vocab.isActor(attributedActor)) {
-        const mentions = new Set<string>();
-        for await (const tag of note.getTags(safeLookup)) {
-          if (tag instanceof vocab.Mention && tag.href != null) {
-            mentions.add(tag.href.href);
-          }
-        }
-        const followers =
+        recoverUnavailableParent = await directReply(
           cachedActor == null && vocab.isActor(attributedActor)
             ? attributedActor.followersId?.href
-            : cachedActor?.followersUrl;
-        if (
-          classifyRemotePostVisibility(to, cc, mentions, followers) === "direct"
-        ) {
-          lookupOptions = safeLookup;
-          recoverUnavailableParent = true;
-        }
+            : cachedActor?.followersUrl,
+        );
       }
     }
+    const lookupOptions =
+      (recoverUnavailableParent ? safeLookup : undefined) ?? options;
     let question = await note.getReplyTarget(lookupOptions);
     if (question == null && recoverUnavailableParent) {
       // Keep the retry in the vote classifier so a recovered Question is
@@ -444,6 +457,8 @@ export async function persistPollVoteResult(
     if (actor == null) return { attempted: true };
   }
   if (isFederationBlocked(actor)) return { attempted: true };
+  const ordinaryDirectReply =
+    targetIsQuestion && (await directReply(actor.followersUrl));
   const persistVoteInTransaction = async (tx: Transaction) => {
     const [lockedPoll] = await tx
       .select()
@@ -466,15 +481,15 @@ export async function persistPollVoteResult(
         mentions: { where: { actorId: actor.id } },
       },
     });
-    if (visiblePost == null || !isPostVisibleTo(visiblePost, actor)) {
-      return { attempted: true };
-    }
+    if (visiblePost == null) return { attempted: true };
+    const visible = isPostVisibleTo(visiblePost, actor);
+    if (!visible && !ordinaryDirectReply) return { attempted: true };
 
-    const pollOptions = await tx.query.pollOptionTable.findMany({
-      where: { postId: lockedPoll.postId },
+    const option = await tx.query.pollOptionTable.findFirst({
+      where: { postId: lockedPoll.postId, title: voteName },
     });
-    const option = pollOptions.find((o) => o.title === voteName);
     if (option == null) return { attempted: !hasReplyContent };
+    if (!visible) return { attempted: true };
     if (lockedPoll.ends <= new Date()) return { attempted: true };
 
     const existingVotes = await tx.query.pollVoteTable.findMany({
