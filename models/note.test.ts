@@ -1,10 +1,19 @@
 import assert from "node:assert";
 import test from "node:test";
 import { updateAccountData } from "./account.ts";
-import { createNoteSource, getNoteSource, updateNoteSource } from "./note.ts";
-import { mediumTable, noteSourceMediumTable } from "./schema.ts";
+import { eq } from "drizzle-orm";
+import {
+  createNote,
+  createNoteSource,
+  getNoteSource,
+  updateNoteSource,
+} from "./note.ts";
+import { ReplyTargetUnavailableError } from "./post/source.ts";
+import { createQuestion } from "./question.ts";
+import { mediumTable, noteSourceMediumTable, postTable } from "./schema.ts";
 import { generateUuidV7 } from "./uuid.ts";
 import {
+  createFedCtx,
   insertAccountWithActor,
   insertNotePost,
   withRollback,
@@ -102,5 +111,64 @@ test("getNoteSource() resolves renamed accounts and loads media relations", asyn
     assert.equal(source.media.length, 1);
     assert.equal(source.media[0].medium.key, "note-media/test.webp");
     assert.equal(source.media[0].alt, "Readable alt text");
+  });
+});
+
+test("creating a reply with a permitted quote reports a deleted parent", async () => {
+  await withRollback(async (tx) => {
+    const { account, actor } = await insertAccountWithActor(tx, {
+      username: "deletedreplytarget",
+      name: "Deleted reply target",
+      email: "deletedreplytarget@example.com",
+    });
+    const { post: parent } = await insertNotePost(tx, {
+      account,
+      content: "Parent",
+    });
+    const { post: quote } = await insertNotePost(tx, {
+      account,
+      content: "Permitted quote",
+    });
+    await tx.delete(postTable).where(eq(postTable.id, parent.id));
+
+    const relations = {
+      replyTarget: { ...parent, actor },
+      quotedPost: { ...quote, actor },
+    };
+    const source = {
+      accountId: account.id,
+      content: "Reply and quote",
+      visibility: "public" as const,
+      language: "en",
+      media: [],
+    };
+    await assert.rejects(
+      tx.transaction((sp) => createNote(createFedCtx(sp), source, relations)),
+      ReplyTargetUnavailableError,
+    );
+    await assert.rejects(
+      tx.transaction((sp) =>
+        createQuestion(
+          createFedCtx(sp),
+          {
+            ...source,
+            poll: {
+              title: "Which runtime?",
+              options: ["Deno", "Node.js"],
+              multiple: false,
+              ends: new Date(Date.now() + 60 * 60 * 1000),
+            },
+          },
+          relations,
+        ),
+      ),
+      ReplyTargetUnavailableError,
+    );
+    assert.equal(
+      await tx.query.noteSourceTable.findFirst({
+        where: { accountId: account.id, content: source.content },
+      }),
+      undefined,
+    );
   });
 });

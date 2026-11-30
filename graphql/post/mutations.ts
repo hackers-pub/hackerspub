@@ -54,6 +54,7 @@ import {
   unpinPost as unpinPostModel,
 } from "@hackerspub/models/pin";
 import { revokeQuote as revokeQuoteModel } from "@hackerspub/models/post/engagement";
+import { ReplyTargetUnavailableError } from "@hackerspub/models/post/source";
 import { deletePost } from "@hackerspub/models/post/lifecycle";
 import { sharePost, unsharePost } from "@hackerspub/models/post/sharing";
 import {
@@ -458,6 +459,9 @@ builder.relayMutationField(
           if (error instanceof QuotePolicyDeniedError) {
             throw new InvalidInputError("quotedPostId");
           }
+          if (error instanceof ReplyTargetUnavailableError) {
+            throw new InvalidInputError("replyTargetId");
+          }
           throw error;
         }
         if (note == null) {
@@ -782,6 +786,9 @@ builder.relayMutationField(
         } catch (error) {
           if (error instanceof QuotePolicyDeniedError) {
             throw new InvalidInputError("quotedPostId");
+          }
+          if (error instanceof ReplyTargetUnavailableError) {
+            throw new InvalidInputError("replyTargetId");
           }
           if (error instanceof InvalidPollInputError) {
             throw new InvalidInputError(error.inputPath);

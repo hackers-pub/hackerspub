@@ -51,6 +51,13 @@ import {
 
 const logger = getLogger(["hackerspub", "models", "post", "source"]);
 
+export class ReplyTargetUnavailableError extends Error {
+  constructor() {
+    super("The reply target is no longer available.");
+    this.name = "ReplyTargetUnavailableError";
+  }
+}
+
 type NoteSourceMediumWithMedium = NoteSourceMedium & { medium: Medium };
 
 export async function syncPostFromArticleSource(
@@ -352,7 +359,9 @@ export async function syncPostFromNoteSource(
       replyTargetId == null
         ? undefined
         : await lockReplyTargetIri(tx, replyTargetId);
-    if (replyTargetId != null && replyTargetIri == null) return undefined;
+    if (replyTargetId != null && replyTargetIri == null) {
+      throw new ReplyTargetUnavailableError();
+    }
     const postValues = { ...values, replyTargetId, replyTargetIri };
     const [post] = await tx
       .insert(postTable)
