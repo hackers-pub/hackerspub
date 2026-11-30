@@ -29,7 +29,7 @@ import {
   createShareNotification,
   deleteShareNotification,
 } from "@hackerspub/models/notification";
-import { isPostObject } from "@hackerspub/models/post/core";
+import { isPostObject, type PostObject } from "@hackerspub/models/post/core";
 import { updateRepliesCount } from "@hackerspub/models/post/engagement";
 import {
   deletePersistedPost,
@@ -69,25 +69,15 @@ export async function onPostCreated(
     return;
   }
   const object = await create.getObject({ ...fedCtx, suppressError: true });
-  if (
-    object instanceof Note &&
-    object.attributionId?.href === create.actorId?.href
-  ) {
-    const vote = await persistPollVoteResult(
-      toApplicationContext(fedCtx),
-      object,
-      {
-        documentLoader: fedCtx.documentLoader,
-        contextLoader: fedCtx.contextLoader,
-      },
-    );
-    if (vote.attempted) return;
-  }
   if (!isPostObject(object)) return;
   if (object.attributionId?.href !== create.actorId?.href) return;
+  const vote = await checkInboxPollVote(fedCtx, object);
+  if (vote.attempted) return;
   const { db } = fedCtx.data;
   const post = await persistPost(toApplicationContext(fedCtx), object, {
     replies: true,
+    allowUnresolvedDirectReply: true,
+    replyTargetLookup: vote.replyTargetLookup,
     documentLoader: fedCtx.documentLoader,
     contextLoader: fedCtx.contextLoader,
   });
@@ -139,9 +129,30 @@ export async function onPostUpdated(
   if (postObject.attributionId?.href !== update.actorId?.href) return;
   await persistPost(toApplicationContext(fedCtx), postObject, {
     replies: true,
+    allowUnresolvedDirectReply: true,
     documentLoader: fedCtx.documentLoader,
     contextLoader: fedCtx.contextLoader,
   });
+}
+
+async function checkInboxPollVote(
+  fedCtx: InboxContext<ContextData>,
+  post: PostObject,
+) {
+  const declared = post.replyTargetId;
+  if (!(post instanceof Note) || declared == null) return { attempted: false };
+  const vote = await persistPollVoteResult(toApplicationContext(fedCtx), post, {
+    allowUnresolvedDirectReply: true,
+    documentLoader: fedCtx.documentLoader,
+    contextLoader: fedCtx.contextLoader,
+  });
+  return {
+    attempted: vote.attempted,
+    replyTargetLookup: {
+      declared,
+      unavailable: vote.unavailableReplyTarget ?? false,
+    },
+  };
 }
 
 export async function onPostDeleted(

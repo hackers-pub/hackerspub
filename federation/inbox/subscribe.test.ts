@@ -5,8 +5,12 @@ import {
   Announce,
   Create,
   Hashtag,
+  Mention,
   Note,
   PUBLIC_COLLECTION,
+  Question,
+  Tombstone,
+  Update,
 } from "@fedify/vocab";
 import type { Add, Remove } from "@fedify/vocab";
 import type { ContextData } from "@hackerspub/models/context";
@@ -23,6 +27,7 @@ import {
   createFedCtx,
   insertAccountWithActor,
   insertRemoteActor,
+  insertRemotePost,
   withRollback,
 } from "../../test/postgres.ts";
 import {
@@ -30,6 +35,7 @@ import {
   onPostPinned,
   onPostShared,
   onPostUnpinned,
+  onPostUpdated,
 } from "./subscribe.ts";
 
 async function insertQuestionPoll(
@@ -332,5 +338,441 @@ test("onPostCreated stores named replies to questions as posts", async () => {
     assert.equal(replies.length, 1);
     assert.equal(replies[0].name, "Bun");
     assert.match(replies[0].contentHtml, /prefer Bun/);
+  });
+});
+
+test("inbox stores direct replies when their parent cannot be fetched", async () => {
+  await withRollback(async (tx) => {
+    const accounts = await Promise.all(
+      ["replyrecipientone", "replyrecipienttwo"].map((username) =>
+        insertAccountWithActor(tx, {
+          username,
+          name: username,
+          email: `${username}@example.com`,
+        }),
+      ),
+    );
+    const recipients = accounts.map(({ account }) => account);
+    const replier = await insertRemoteActor(tx, {
+      username: "private-replier",
+      name: "Private replier",
+      host: "remote.example",
+    });
+    const parent = new URL("https://origin.example/posts/private-parent");
+    const replierUri = new URL(replier.iri);
+    let parentLookups = 0;
+    const documentLoader: InboxContext<ContextData>["documentLoader"] = async (
+      url,
+    ) => {
+      assert.equal(url, parent.href);
+      parentLookups++;
+      throw new Error("403 Forbidden");
+    };
+    const inbox = Object.assign(createFedCtx(tx), {
+      documentLoader,
+    }) as unknown as InboxContext<ContextData>;
+    const id = new URL("https://remote.example/replies/private");
+    const to = recipients.map((account) => new URL(account.actor.iri));
+    const reply = (content: string) =>
+      new Note({
+        id,
+        attribution: replierUri,
+        content,
+        name: "Named reply",
+        tos: to,
+        tags: to.map((href) => new Mention({ href })),
+        replyTarget: parent,
+      });
+    const create = new Create({
+      id: new URL(`${id.href}/create`),
+      actor: replierUri,
+      object: reply("Private reply"),
+    });
+    await onPostCreated(inbox, create);
+    await onPostCreated(inbox, create);
+
+    const saved = await tx.query.postTable.findFirst({
+      where: { iri: id.href },
+    });
+    assert.ok(saved != null);
+    assert.equal(saved.visibility, "direct");
+    assert.equal(saved.replyTargetId, null);
+    assert.equal(saved.replyTargetIri, parent.href);
+    assert.ok(parentLookups > 0);
+
+    const notifications = await tx.query.notificationTable.findMany({
+      where: { postId: saved.id },
+    });
+    assert.deepEqual(
+      notifications.map(({ type, accountId }) => [type, accountId]).sort(),
+      recipients.map(({ id }) => ["mention", id]).sort(),
+    );
+
+    await onPostUpdated(
+      inbox,
+      new Update({
+        id: new URL(`${id.href}/update`),
+        actor: replierUri,
+        object: reply("Edited private reply"),
+      }),
+    );
+    const updated = await tx.query.postTable.findFirst({
+      where: { id: saved.id },
+    });
+    assert.match(updated?.contentHtml ?? "", /Edited private reply/);
+    assert.equal(updated?.replyTargetIri, parent.href);
+
+    const publicId = new URL("https://remote.example/replies/public");
+    await onPostCreated(
+      inbox,
+      new Create({
+        id: new URL(`${publicId.href}/create`),
+        actor: replierUri,
+        object: new Note({
+          id: publicId,
+          attribution: replierUri,
+          to: PUBLIC_COLLECTION,
+          content: "Public reply",
+          replyTarget: parent,
+        }),
+      }),
+    );
+    assert.equal(
+      await tx.query.postTable.findFirst({ where: { iri: publicId.href } }),
+      undefined,
+    );
+
+    const voteId = new URL("https://remote.example/replies/unresolved-vote");
+    await onPostCreated(
+      inbox,
+      new Create({
+        id: new URL(`${voteId.href}/create`),
+        actor: replierUri,
+        object: new Note({
+          id: voteId,
+          attribution: replierUri,
+          name: "Deno",
+          content: "",
+          tos: to,
+          tags: to.map((href) => new Mention({ href })),
+          replyTarget: new Tombstone({ id: parent }),
+        }),
+      }),
+    );
+    assert.equal(
+      await tx.query.postTable.findFirst({ where: { iri: voteId.href } }),
+      undefined,
+    );
+  });
+});
+
+test("inbox distinguishes named replies from votes when a remote poll is unavailable", async () => {
+  await withRollback(async (tx) => {
+    const author = await insertRemoteActor(tx, {
+      username: "remote-poll-author",
+      name: "Remote poll author",
+      host: "remote.example",
+    });
+    const sender = await insertRemoteActor(tx, {
+      username: "remote-poll-sender",
+      name: "Remote poll sender",
+      host: "remote.example",
+    });
+    const account = await insertAccountWithActor(tx, {
+      username: "remotepollrecipient",
+      name: "Remote poll recipient",
+      email: "remotepollrecipient@example.com",
+    });
+    const questionId = new URL("https://remote.example/polls/retry");
+    const questionProps = {
+      attribution: new URL(author.iri),
+      to: PUBLIC_COLLECTION,
+      content: "<p>Which runtime?</p>",
+      endTime: Temporal.Instant.from("2099-01-01T00:00:00Z"),
+      exclusiveOptions: [
+        new Note({ name: "Deno" }),
+        new Note({ name: "Node.js" }),
+      ],
+    };
+    const question = new Question({ ...questionProps, id: questionId });
+    const questionDocument = await question.toJsonLd();
+    const staleQuestionId = new URL(
+      "https://remote.example/polls/stale-update-target",
+    );
+    const staleQuestionDocument = await new Question({
+      ...questionProps,
+      id: staleQuestionId,
+    }).toJsonLd();
+    let staleParentLookups = 0;
+    const replayQuestionId = new URL("https://remote.example/polls/replay");
+    const replayQuestion = new Question({
+      ...questionProps,
+      id: replayQuestionId,
+    });
+    const replayDocument = await replayQuestion.toJsonLd();
+    let replayParentReachable = false;
+    const missingOptionId = new URL(
+      "https://remote.example/polls/missing-option",
+    );
+    const declaredAlias = new URL("https://remote.example/posts/parent-alias");
+    const unavailableDocument = await new Tombstone({
+      id: new URL("https://remote.example/posts/parent-canonical"),
+    }).toJsonLd();
+    let attempts = 0;
+    const documentLoader: InboxContext<ContextData>["documentLoader"] = async (
+      url,
+    ) => {
+      if (url === staleQuestionId.href) {
+        staleParentLookups++;
+        return {
+          document: staleQuestionDocument,
+          documentUrl: url,
+          contextUrl: null,
+        };
+      }
+      if (url === replayQuestionId.href) {
+        if (!replayParentReachable) throw new Error("Parent not reachable yet");
+        return { document: replayDocument, documentUrl: url, contextUrl: null };
+      }
+      if (url === missingOptionId.href)
+        throw new Error("Unavailable poll option");
+      if (url === declaredAlias.href) {
+        return {
+          document: unavailableDocument,
+          documentUrl: url,
+          contextUrl: null,
+        };
+      }
+      assert.equal(url, questionId.href);
+      if (++attempts === 1) throw new Error("Transient parent lookup failure");
+      return { document: questionDocument, documentUrl: url, contextUrl: null };
+    };
+    const inbox = Object.assign(createFedCtx(tx), {
+      documentLoader,
+    }) as unknown as InboxContext<ContextData>;
+    const attribution = new URL(sender.iri);
+    const recipient = new URL(account.actor.iri);
+    const note = (id: URL, name: string, replyTarget: URL | Question) =>
+      new Note({
+        id,
+        attribution,
+        to: recipient,
+        tags: [new Mention({ href: recipient })],
+        name,
+        content: "My preference",
+        replyTarget,
+      });
+    const create = (id: URL, name: string, replyTarget: URL | Question) =>
+      new Create({
+        id: new URL(`${id.href}/create`),
+        actor: attribution,
+        object: note(id, name, replyTarget),
+      });
+    const update = (id: URL, name: string, replyTarget: URL | Question) =>
+      new Update({
+        id: new URL(`${id.href}/update`),
+        actor: attribution,
+        object: note(id, name, replyTarget),
+      });
+
+    const voteId = new URL("https://remote.example/polls/vote-with-body");
+    await onPostCreated(inbox, create(voteId, "Node.js", questionId));
+    assert.equal(attempts, 2);
+    assert.equal(
+      await tx.query.postTable.findFirst({ where: { iri: voteId.href } }),
+      undefined,
+    );
+    const storedQuestion = await tx.query.postTable.findFirst({
+      where: { iri: questionId.href },
+    });
+    assert.ok(storedQuestion != null);
+    const vote = await tx.query.pollVoteTable.findFirst({
+      where: { postId: storedQuestion.id, actorId: sender.id },
+    });
+    assert.equal(vote?.optionIndex, 1);
+
+    const unavailableQuestion = new Question({
+      ...questionProps,
+      id: new URL("https://remote.example/polls/unavailable"),
+      replyTarget: new Tombstone({
+        id: new URL("https://remote.example/posts/unavailable"),
+      }),
+    });
+    const replyId = new URL("https://remote.example/polls/ordinary-reply");
+    await onPostCreated(
+      inbox,
+      create(replyId, "Neither option", unavailableQuestion),
+    );
+    const reply = await tx.query.postTable.findFirst({
+      where: { iri: replyId.href },
+    });
+    assert.equal(reply?.replyTargetId, null);
+    assert.equal(reply?.replyTargetIri, unavailableQuestion.id?.href);
+
+    const aliasReplyId = new URL(
+      "https://remote.example/replies/to-parent-alias",
+    );
+    await onPostCreated(
+      inbox,
+      create(aliasReplyId, "Named reply", declaredAlias),
+    );
+    const aliasReply = await tx.query.postTable.findFirst({
+      where: { iri: aliasReplyId.href },
+    });
+    assert.equal(aliasReply?.replyTargetIri, declaredAlias.href);
+
+    const voteUpdateId = new URL("https://remote.example/replies/vote-update");
+    await onPostUpdated(
+      inbox,
+      update(voteUpdateId, "Deno", unavailableQuestion),
+    );
+    assert.equal(
+      await tx.query.postTable.findFirst({ where: { iri: voteUpdateId.href } }),
+      undefined,
+    );
+    const replyUpdateId = new URL(
+      "https://remote.example/replies/comment-update",
+    );
+    await onPostUpdated(
+      inbox,
+      update(replyUpdateId, "Neither option", unavailableQuestion),
+    );
+    const replyUpdate = await tx.query.postTable.findFirst({
+      where: { iri: replyUpdateId.href },
+    });
+    assert.equal(replyUpdate?.replyTargetId, null);
+    assert.equal(replyUpdate?.replyTargetIri, unavailableQuestion.id?.href);
+
+    const missingOptionQuestion = unavailableQuestion.clone({
+      id: new URL("https://remote.example/polls/unavailable-option"),
+      exclusiveOptions: [missingOptionId],
+    });
+    const missingOptionVoteId = new URL(
+      "https://remote.example/replies/unavailable-option",
+    );
+    await assert.rejects(
+      onPostUpdated(
+        inbox,
+        update(missingOptionVoteId, "Deno", missingOptionQuestion),
+      ),
+      /Unavailable poll option/,
+    );
+    assert.equal(
+      await tx.query.postTable.findFirst({
+        where: { iri: missingOptionVoteId.href },
+      }),
+      undefined,
+    );
+
+    const accessibleQuestionId = new URL(
+      "https://remote.example/polls/accessible",
+    );
+    const accessibleQuestion = new Question({
+      ...questionProps,
+      id: accessibleQuestionId,
+    });
+    const uncachedUpdateId = new URL(
+      "https://remote.example/replies/uncached-question",
+    );
+    await onPostUpdated(
+      inbox,
+      update(uncachedUpdateId, "Deno", accessibleQuestion),
+    );
+    const accessiblePoll = await tx.query.postTable.findFirst({
+      where: { iri: accessibleQuestionId.href },
+    });
+    assert.ok(accessiblePoll != null);
+    const cachedUpdateId = new URL(
+      "https://remote.example/replies/cached-question",
+    );
+    await onPostUpdated(
+      inbox,
+      update(cachedUpdateId, "Deno", accessibleQuestion),
+    );
+    for (const id of [uncachedUpdateId, cachedUpdateId]) {
+      const reply = await tx.query.postTable.findFirst({
+        where: { iri: id.href },
+      });
+      assert.equal(reply?.replyTargetId, accessiblePoll.id);
+    }
+    assert.equal(
+      await tx.query.pollVoteTable.findFirst({
+        where: { postId: accessiblePoll.id, actorId: sender.id },
+      }),
+      undefined,
+    );
+
+    await onPostCreated(
+      inbox,
+      new Create({
+        id: new URL(`${cachedUpdateId.href}/create`),
+        actor: attribution,
+        object: new Note({
+          id: cachedUpdateId,
+          attribution,
+          to: recipient,
+          tags: [new Mention({ href: recipient })],
+          name: "Deno",
+          replyTarget: accessibleQuestion,
+        }),
+      }),
+    );
+    assert.equal(
+      await tx.query.pollVoteTable.findFirst({
+        where: { postId: accessiblePoll.id, actorId: sender.id },
+      }),
+      undefined,
+    );
+
+    const currentPost = await insertRemotePost(tx, {
+      actorId: sender.id,
+      contentHtml: "<p>Current post</p>",
+      visibility: "direct",
+    });
+    const staleReplyId = new URL(currentPost.iri);
+    await onPostUpdated(
+      inbox,
+      new Update({
+        id: new URL(`${staleReplyId.href}/update`),
+        actor: attribution,
+        object: note(staleReplyId, "Deno", staleQuestionId).clone({
+          updated: Temporal.Instant.from("2000-01-01T00:00:00Z"),
+        }),
+      }),
+    );
+    assert.equal(staleParentLookups, 0);
+    assert.equal(
+      await tx.query.postTable.findFirst({
+        where: { iri: staleQuestionId.href },
+      }),
+      undefined,
+    );
+
+    const replayId = new URL("https://remote.example/replies/replayed");
+    await onPostCreated(inbox, create(replayId, "Deno", replayQuestionId));
+    const savedBeforeReplay = await tx.query.postTable.findFirst({
+      where: { iri: replayId.href },
+    });
+    assert.ok(savedBeforeReplay != null);
+    assert.equal(savedBeforeReplay.replyTargetId, null);
+
+    replayParentReachable = true;
+    await onPostCreated(inbox, create(replayId, "Deno", replayQuestionId));
+    await onPostCreated(inbox, create(replayId, "Deno", replayQuestionId));
+    const savedAfterReplay = await tx.query.postTable.findFirst({
+      where: { iri: replayId.href },
+    });
+    assert.equal(savedAfterReplay?.id, savedBeforeReplay.id);
+    const replayPoll = await tx.query.postTable.findFirst({
+      where: { iri: replayQuestionId.href },
+    });
+    assert.ok(replayPoll != null);
+    assert.equal(savedAfterReplay?.replyTargetId, replayPoll.id);
+    assert.equal(
+      await tx.query.pollVoteTable.findFirst({
+        where: { postId: replayPoll.id, actorId: sender.id },
+      }),
+      undefined,
+    );
   });
 });

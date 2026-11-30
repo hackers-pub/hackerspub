@@ -32,6 +32,7 @@ test("visible reply totals aggregate in SQL instead of transferring every id", a
           type: "Note" as const,
           actorId: actor.id,
           replyTargetId: root.id,
+          replyTargetIri: root.iri,
           contentHtml: "<p>A reply</p>",
           visibility: index === 300 ? ("direct" as const) : ("public" as const),
           censored: index === 301 ? new Date() : null,

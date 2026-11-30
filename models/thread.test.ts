@@ -88,7 +88,7 @@ test("getAncestorChain() terminates on reply cycles", async () => {
     // Forge a cycle: a replies to b while b replies to a.
     await tx
       .update(postTable)
-      .set({ replyTargetId: b.id })
+      .set({ replyTargetId: b.id, replyTargetIri: b.iri })
       .where(eq(postTable.id, a.id));
     const { post: leaf } = await insertNotePost(tx, {
       account: author.account,
@@ -118,7 +118,7 @@ test("getAncestorChain() never returns the starting post for a self-reply", asyn
     // Forge a self-reply.
     await tx
       .update(postTable)
-      .set({ replyTargetId: post.id })
+      .set({ replyTargetId: post.id, replyTargetIri: post.iri })
       .where(eq(postTable.id, post.id));
 
     assert.deepEqual(await getAncestorChain(tx, post.id), []);
@@ -379,7 +379,7 @@ test("getDescendantPage() terminates on cycles and never re-emits the root", asy
     // Forge a cycle through the root: root replies to y.
     await tx
       .update(postTable)
-      .set({ replyTargetId: y.id })
+      .set({ replyTargetId: y.id, replyTargetIri: y.iri })
       .where(eq(postTable.id, root.id));
 
     const page = await getDescendantPage(tx, root.id, {
@@ -452,7 +452,7 @@ test("getAncestorChain() does not duplicate a self-replying ancestor", async () 
     // still list it exactly once, not once per the base and recursive steps.
     await tx
       .update(postTable)
-      .set({ replyTargetId: root.id })
+      .set({ replyTargetId: root.id, replyTargetIri: root.iri })
       .where(eq(postTable.id, root.id));
 
     const chain = await getAncestorChain(tx, leaf.id);

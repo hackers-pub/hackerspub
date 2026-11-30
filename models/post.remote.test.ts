@@ -2405,3 +2405,63 @@ test("persistPost() preserves a linked reply target when an update omits it", as
     assert.equal(updated?.replyTargetIri, parent.iri);
   });
 });
+
+test("linked reply target IRIs follow parent changes and survive deletion", async () => {
+  await withRollback(async (tx) => {
+    const author = await insertRemoteActor(tx, {
+      username: "replyrelations",
+      name: "Reply relations",
+      host: "remote.example",
+    });
+    const parent = await insertRemotePost(tx, {
+      actorId: author.id,
+      contentHtml: "<p>Parent</p>",
+    });
+    const child = await insertRemotePost(tx, {
+      actorId: author.id,
+      contentHtml: "<p>Reply</p>",
+      replyTargetId: parent.id,
+    });
+    assert.equal(child.replyTargetIri, parent.iri);
+
+    for (const iri of [null, "https://remote.example/wrong-parent"]) {
+      await assert.rejects(
+        tx.transaction(async (savepoint) => {
+          await savepoint
+            .update(postTable)
+            .set({ replyTargetIri: iri })
+            .where(eq(postTable.id, child.id));
+        }),
+        (error: unknown) => {
+          const cause = error instanceof Error ? error.cause : undefined;
+          return (
+            cause instanceof Error &&
+            "constraint_name" in cause &&
+            cause.constraint_name ===
+              (iri == null
+                ? "post_reply_target_iri_check"
+                : "post_reply_target_pair_fk")
+          );
+        },
+      );
+    }
+
+    const canonicalIri = "https://remote.example/revised-parent";
+    await tx
+      .update(postTable)
+      .set({ iri: canonicalIri })
+      .where(eq(postTable.id, parent.id));
+    const linked = await tx.query.postTable.findFirst({
+      where: { id: child.id },
+    });
+    assert.equal(linked?.replyTargetId, parent.id);
+    assert.equal(linked?.replyTargetIri, canonicalIri);
+
+    await tx.delete(postTable).where(eq(postTable.id, parent.id));
+    const unlinked = await tx.query.postTable.findFirst({
+      where: { id: child.id },
+    });
+    assert.equal(unlinked?.replyTargetId, null);
+    assert.equal(unlinked?.replyTargetIri, canonicalIri);
+  });
+});

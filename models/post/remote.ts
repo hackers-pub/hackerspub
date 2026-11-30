@@ -34,7 +34,7 @@ import { type Database, runInTransaction } from "../db.ts";
 import { extractExternalLinks } from "../html.ts";
 import { persistPostMedia } from "../medium.ts";
 import { refreshNewsScores, refreshNewsScoresForPostLinks } from "../news.ts";
-import { persistPoll } from "../poll.ts";
+import { findRemoteVoteOption, persistPoll } from "../poll.ts";
 import { getRequestWorkSignal, trackRequestWork } from "../request-work.ts";
 import {
   type Actor,
@@ -47,7 +47,6 @@ import {
   type Post,
   postMediumTable,
   postTable,
-  type PostVisibility,
   quoteAuthorizationTable,
   quoteRequestTable,
 } from "../schema.ts";
@@ -82,6 +81,7 @@ import {
 } from "./engagement.ts";
 import {
   canActorQuotePost,
+  classifyRemotePostVisibility,
   getOriginalPostId,
   quotePoliciesFromInteractionPolicy,
 } from "./visibility.ts";
@@ -300,6 +300,10 @@ export async function persistPost(
     actor?: Actor & { instance: Instance };
     replyTarget?: Post & { actor: Actor & { instance: Instance } };
     replies?: boolean;
+    /** Preserve unavailable parents for validated, directly received DMs. */
+    allowUnresolvedDirectReply?: boolean;
+    /** Original declaration and result of the inbox poll-vote preflight. */
+    replyTargetLookup?: { declared: URL; unavailable: boolean };
     depth?: number;
     maxDepth?: number;
     maxReplies?: number;
@@ -548,44 +552,71 @@ export async function persistPost(
   for await (const attachment of post.getAttachments(opts)) {
     if (attachment instanceof vocab.Document) attachments.push(attachment);
   }
-  const declaredReplyTarget = post.replyTargetId;
+  const to = new Set(post.toIds.map((u) => u.href));
+  const cc = new Set(post.ccIds.map((u) => u.href));
+  const recipients = to.union(cc);
+  const visibility = classifyRemotePostVisibility(
+    to,
+    cc,
+    mentions,
+    actor.followersUrl,
+  );
+  const voteName =
+    post instanceof vocab.Note ? post.name?.toString() : undefined;
+  // A named Note with no body can be a poll vote even if its Question
+  // lookup did not return a usable parent.
+  const voteWithoutBody =
+    voteName != null && post.content.toString().trim() === "";
+  const allowUnresolved =
+    depth === 0 &&
+    options.allowUnresolvedDirectReply &&
+    visibility === "direct" &&
+    !voteWithoutBody;
+  const replyTargetLookup = depth === 0 ? options.replyTargetLookup : undefined;
+  const declaredReplyTarget = replyTargetLookup?.declared ?? post.replyTargetId;
   let replyTarget:
     | (Post & { actor: Actor & { instance: Instance } })
     | undefined;
-  if (declaredReplyTarget != null) {
+  if (
+    declaredReplyTarget != null &&
+    !(allowUnresolved && replyTargetLookup?.unavailable)
+  ) {
     replyTarget =
       options.replyTarget?.iri === declaredReplyTarget.href
         ? options.replyTarget
-        : await getPersistedPost(db, declaredReplyTarget);
+        : await getPersistedPost(db, post.replyTargetId ?? declaredReplyTarget);
     if (replyTarget == null && shouldRecurse) {
       const apReplyTarget = await post.getReplyTarget(opts);
-      if (!isPostObject(apReplyTarget)) return;
-      nestedPersistence = true;
-      replyTarget = await persistPost(ctx, apReplyTarget, {
-        ...options,
-        replies: false,
-        depth: depth + 1,
-        signal: overallSignal,
-      });
-      if (replyTarget == null) return;
+      if (isPostObject(apReplyTarget)) {
+        nestedPersistence = true;
+        replyTarget = await persistPost(ctx, apReplyTarget, {
+          ...options,
+          replies: false,
+          depth: depth + 1,
+          signal: overallSignal,
+        });
+      }
+      if (replyTarget == null) {
+        if (!allowUnresolved) return;
+        // Run this after the post's publisher, version and visibility checks.
+        // A known vote must not become a new reply just because the poll
+        // could not be saved. Existing replies keep their classification.
+        if (
+          voteName != null &&
+          apReplyTarget instanceof vocab.Question &&
+          existingPost?.replyTargetId == null &&
+          existingPost?.replyTargetIri == null &&
+          (await findRemoteVoteOption(apReplyTarget, voteName, {
+            ...opts,
+            suppressError: false,
+          })) != null
+        )
+          return;
+      }
     }
   }
   const replies = options.replies ? await post.getReplies(opts) : null;
   const shares = await post.getShares(opts);
-  const to = new Set(post.toIds.map((u) => u.href));
-  const cc = new Set(post.ccIds.map((u) => u.href));
-  const recipients = to.union(cc);
-  const visibility: PostVisibility = to.has(PUBLIC_COLLECTION.href)
-    ? "public"
-    : cc.has(PUBLIC_COLLECTION.href)
-      ? "unlisted"
-      : actor.followersUrl != null &&
-          recipients.has(actor.followersUrl) &&
-          mentions.isSubsetOf(recipients)
-        ? "followers"
-        : mentions.isSubsetOf(recipients)
-          ? "direct"
-          : "none";
   logger.debug(
     "Post visibility: {visibility} (drived from recipients {recipients} and " +
       "mentions {mentions}).",

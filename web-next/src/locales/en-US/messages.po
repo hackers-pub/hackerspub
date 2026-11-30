@@ -128,12 +128,12 @@ msgid "{0, plural, one {Regenerated invitations for # account.} other {Regenerat
 msgstr "{0, plural, one {Regenerated invitations for # account.} other {Regenerated invitations for # accounts.}}"
 
 #. placeholder {0}: hiddenCount()
-#: src/components/PermalinkThread.tsx:504
+#: src/components/PermalinkThread.tsx:528
 msgid "{0, plural, one {Show # more post} other {Show # more posts}}"
 msgstr "{0, plural, one {Show # more post} other {Show # more posts}}"
 
 #. placeholder {0}: subtreeSize()
-#: src/components/PermalinkThread.tsx:790
+#: src/components/PermalinkThread.tsx:814
 msgid "{0, plural, one {Show # reply} other {Show # replies}}"
 msgstr "{0, plural, one {Show # reply} other {Show # replies}}"
 
@@ -1427,7 +1427,7 @@ msgid "Continue in browser"
 msgstr "Continue in browser"
 
 #: src/components/NewsDiscussionThread.tsx:916
-#: src/components/PermalinkThread.tsx:1046
+#: src/components/PermalinkThread.tsx:1070
 msgid "Continue this thread"
 msgstr "Continue this thread"
 
@@ -2318,7 +2318,7 @@ msgstr "Failed to load more quotes; click to retry"
 msgid "Failed to load more reactors; click to retry"
 msgstr "Failed to load more reactors; click to retry"
 
-#: src/components/PermalinkThread.tsx:708
+#: src/components/PermalinkThread.tsx:732
 msgid "Failed to load more replies; click to retry"
 msgstr "Failed to load more replies; click to retry"
 
@@ -2918,7 +2918,7 @@ msgstr "Hide me from the invitation tree"
 #~ msgid "Hide preview"
 #~ msgstr "Hide preview"
 
-#: src/components/PermalinkThread.tsx:805
+#: src/components/PermalinkThread.tsx:829
 msgid "Hide replies"
 msgstr "Hide replies"
 
@@ -3346,7 +3346,7 @@ msgstr "Load more quotes"
 #~ msgstr "Load more reactors (+{0})"
 
 #: src/components/NewsDiscussionThread.tsx:437
-#: src/components/PermalinkThread.tsx:711
+#: src/components/PermalinkThread.tsx:735
 msgid "Load more replies"
 msgstr "Load more replies"
 
@@ -3425,7 +3425,7 @@ msgid "Loading more reactors…"
 msgstr "Loading more reactors…"
 
 #: src/components/NewsDiscussionThread.tsx:436
-#: src/components/PermalinkThread.tsx:705
+#: src/components/PermalinkThread.tsx:729
 msgid "Loading more replies…"
 msgstr "Loading more replies…"
 
@@ -5510,7 +5510,7 @@ msgstr "Some images were skipped because the limit of {MAX_MEDIA} was reached"
 msgid "Some locally saved images are no longer available and were removed from the draft."
 msgstr "Some locally saved images are no longer available and were removed from the draft."
 
-#: src/components/PermalinkThread.tsx:517
+#: src/components/PermalinkThread.tsx:541
 msgid "Some posts in this thread cannot be shown."
 msgstr "Some posts in this thread cannot be shown."
 
@@ -5914,6 +5914,11 @@ msgstr "The page you're looking for doesn't exist or has been moved."
 #: src/routes/(root)/[handle]/settings/passkeys.tsx:346
 msgid "The passkey has been successfully revoked."
 msgstr "The passkey has been successfully revoked."
+
+#: src/components/PermalinkThread.tsx:503
+#: src/components/PermalinkThread.tsx:514
+msgid "The post this replies to cannot be shown."
+msgstr "The post this replies to cannot be shown."
 
 #: src/routes/(root)/[handle]/settings/account.tsx:1726
 msgid "The previous account could not be added. Please try again."
@@ -6603,7 +6608,7 @@ msgstr "View all drafts →"
 msgid "View article analytics"
 msgstr "View article analytics"
 
-#: src/components/PermalinkThread.tsx:543
+#: src/components/PermalinkThread.tsx:567
 msgid "View earlier posts in this thread"
 msgstr "View earlier posts in this thread"
 
