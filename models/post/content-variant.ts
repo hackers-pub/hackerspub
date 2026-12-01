@@ -170,6 +170,8 @@ export interface AttachTranslationMetadataOptions {
   readonly fetchRemote: boolean;
   readonly documentLoader?: DocumentLoader;
   readonly contextLoader?: DocumentLoader;
+  readonly collectionDocumentLoader?: DocumentLoader;
+  readonly featured?: boolean;
 }
 
 /**
@@ -247,6 +249,8 @@ export async function attachTranslationMetadata(
           const actor = await persistActor(ctx, object, {
             documentLoader: options.documentLoader,
             contextLoader: options.contextLoader,
+            collectionDocumentLoader: options.collectionDocumentLoader,
+            featured: options.featured,
           });
           type = actor?.type ?? null;
         }

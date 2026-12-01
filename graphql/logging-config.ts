@@ -102,6 +102,18 @@ export async function configureLogging(options: LoggingOptions): Promise<void> {
     ...(logFile != null ? ["file"] : []),
   ];
 
+  // Remote refresh can retrieve private objects on behalf of someone else.
+  // The detailed Fedify/SQL diagnostics may contain raw objects or parameters.
+  for (const [name, sink] of Object.entries(sinks)) {
+    sinks[name] = withFilter(
+      sink,
+      (record) =>
+        record.properties.remoteRefresh !== true ||
+        (record.category[0] !== "fedify" &&
+          record.category[0] !== "drizzle-orm"),
+    );
+  }
+
   await configure({
     contextLocalStorage: new AsyncLocalStorage(),
     sinks,

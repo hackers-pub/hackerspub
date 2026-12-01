@@ -18,7 +18,7 @@ import { addPostToTimeline, expandLocales } from "@hackerspub/models/timeline";
 import { sql } from "drizzle-orm";
 import { createGraphQLError } from "graphql-yoga";
 import { builder, type UserContext } from "./builder.ts";
-import { parseHttpUrl } from "./lookup.ts";
+import { getLookupPostVisibilityFilter, parseHttpUrl } from "./lookup.ts";
 import { Post } from "./post.ts";
 
 class EmptySearchQueryError extends Error {
@@ -51,6 +51,16 @@ async function postRedirect(
   ctx: UserContext,
   post: PostRow,
 ): Promise<{ url: string } | null> {
+  const visible = await ctx.db.query.postTable.findFirst({
+    columns: { id: true },
+    where: {
+      AND: [
+        { id: post.id },
+        getLookupPostVisibilityFilter(ctx.account?.actor ?? null),
+      ],
+    },
+  });
+  if (visible == null) return null;
   await addPostToTimeline(ctx.db, post);
 
   const postActor = await ctx.db.query.actorTable.findFirst({
@@ -149,6 +159,7 @@ async function searchAsUrl(
 
   if (isPostObject(object)) {
     const persisted = await persistPost(ctx.fedCtx, object, {
+      lookupRecovery: true,
       contextLoader: ctx.fedCtx.contextLoader,
       documentLoader,
     });

@@ -161,28 +161,71 @@ export async function persistPoll(
   db: Database,
   question: vocab.Question,
   postId: Uuid,
+  options?: NonNullable<
+    Parameters<vocab.Question["getInclusiveOptions"]>[0]
+  > & {
+    collectionDocumentLoader?: DocumentLoader;
+  },
 ): Promise<Poll | undefined> {
   const endTime =
     question.endTime ??
     (question.closed instanceof Temporal.Instant ? question.closed : null);
   if (endTime == null) return undefined;
   let multiple = true;
-  let options = await Array.fromAsync(question.getInclusiveOptions());
-  if (options.length < 1) {
-    options = await Array.fromAsync(question.getExclusiveOptions());
-    multiple = false;
+  let pollOptions: vocab.Object[];
+  try {
+    pollOptions = await Array.fromAsync(question.getInclusiveOptions(options));
+    if (pollOptions.length < 1) {
+      pollOptions = await Array.fromAsync(
+        question.getExclusiveOptions(options),
+      );
+      multiple = false;
+    }
+  } catch (error) {
+    // A moderator refresh must preserve cached votes if the origin returns
+    // only part of the poll. Preserve the legacy error for other callers.
+    if (options == null) throw error;
+    return undefined;
   }
   const seenOptionTitles = new Set<string>();
-  options = options.filter((option) => {
+  const distinctOptions = pollOptions.filter((option) => {
     const title = option.name?.toString();
     if (title == null) return true;
     if (seenOptionTitles.has(title)) return false;
     seenOptionTitles.add(title);
     return true;
   });
-  if (options.length < 1) return undefined;
+  if (
+    options != null &&
+    (distinctOptions.length !== pollOptions.length ||
+      distinctOptions.some((option) => !option.name?.toString().trim()))
+  ) {
+    return undefined;
+  }
+  pollOptions = distinctOptions;
+  if (pollOptions.length < 1) return undefined;
   const ends = toDate(endTime);
   if (ends == null) return undefined;
+
+  const collectionOptions =
+    options == null
+      ? undefined
+      : {
+          ...options,
+          documentLoader: options.collectionDocumentLoader,
+          suppressError: true,
+        };
+  const optionValues: NewPollOption[] = [];
+  for (const [index, option] of pollOptions.entries()) {
+    const values = await getPollOptionValues(
+      option,
+      postId,
+      index,
+      collectionOptions,
+    );
+    if (values != null) optionValues.push(values);
+  }
+
   const values: NewPoll = {
     postId,
     multiple,
@@ -203,7 +246,7 @@ export async function persistPoll(
   // options that were removed or whose index shifted (reordered).
   const newOptionTitles = new Map<string, number>();
   let i = 0;
-  for (const option of options) {
+  for (const option of pollOptions) {
     const title = option.name?.toString();
     if (title != null) newOptionTitles.set(title, i);
     i++;
@@ -240,11 +283,6 @@ export async function persistPoll(
       );
   }
 
-  const optionValues: NewPollOption[] = [];
-  for (const [index, option] of options.entries()) {
-    const values = await getPollOptionValues(option, postId, index);
-    if (values != null) optionValues.push(values);
-  }
   // An omitted count must retain an existing remote total. On insert it uses
   // the database's default, but using that default in UPDATE would erase votes.
   for (const counted of [true, false]) {
@@ -272,10 +310,11 @@ async function getPollOptionValues(
   object: vocab.Object,
   postId: Uuid,
   index: number,
+  options?: Parameters<vocab.Object["getReplies"]>[0],
 ): Promise<NewPollOption | undefined> {
   const title = object.name?.toString();
   if (title == null) return undefined;
-  const replies = await object.getReplies();
+  const replies = await object.getReplies(options);
   return {
     postId,
     index,

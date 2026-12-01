@@ -593,7 +593,11 @@ export function getPostVisibilityFilter(
       OR: [
         { actorId: actorOrPost.id },
         { visibility: { in: ["public", "unlisted"] } },
-        { mentions: { actorId: actorOrPost.id } },
+        {
+          // An unaddressed Mention on a remote post does not grant access.
+          visibility: { in: ["followers", "direct"] },
+          mentions: { actorId: actorOrPost.id },
+        },
         {
           visibility: "followers",
           actor: {

@@ -1,7 +1,12 @@
 import { isActor } from "@fedify/vocab";
 import { persistActor } from "@hackerspub/models/actor";
+import type { RelationsFilter } from "@hackerspub/models/db";
 import { isPostObject } from "@hackerspub/models/post/core";
 import { persistPost } from "@hackerspub/models/post/remote";
+import {
+  getPostVisibilityFilter,
+  getSanctionVisibleActorFilter,
+} from "@hackerspub/models/post/visibility";
 import type { Actor, Post } from "@hackerspub/models/schema";
 import type { UserContext } from "./builder.ts";
 
@@ -14,6 +19,15 @@ export function parseHttpUrl(raw: string): URL | null {
   const parsed = new URL(raw);
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
   return parsed;
+}
+
+export function getLookupPostVisibilityFilter(
+  viewer: Actor | null,
+): RelationsFilter<"postTable"> {
+  return {
+    actor: getSanctionVisibleActorFilter(),
+    AND: [getPostVisibilityFilter(viewer)],
+  };
 }
 
 /**
@@ -55,6 +69,7 @@ export async function lookupPostByUrl(
   if (!isPostObject(object)) return null;
 
   const persisted = await persistPost(ctx.fedCtx, object, {
+    lookupRecovery: true,
     contextLoader: ctx.fedCtx.contextLoader,
     documentLoader,
   });

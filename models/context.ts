@@ -108,6 +108,9 @@ export interface ApplicationContext<D extends Database = Database> {
   getFeaturedUri(identifier: string): URL;
   getObjectUri(type: unknown, values: Record<string, string>): URL;
   getDocumentLoader(options?: unknown): DocumentLoader;
+  getSignedRefreshDocumentLoader?(
+    identifier: string,
+  ): Promise<DocumentLoader | null>;
   lookupObject(
     value: string | URL,
     options?: object,
