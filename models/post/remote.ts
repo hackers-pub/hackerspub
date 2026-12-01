@@ -952,6 +952,7 @@ export async function persistPost(
   // happens while the post row is locked.
   const contentVariants = buildRemoteContentVariants(post);
   await attachTranslationMetadata(ctx, post, contentVariants, {
+    ...collectionOptions,
     fetchRemote,
     documentLoader: opts.documentLoader,
     contextLoader: opts.contextLoader,
@@ -1280,7 +1281,9 @@ export async function persistPost(
       db,
       post,
       persistedPost.id,
-      moderatorRefresh ? opts : undefined,
+      moderatorRefresh
+        ? { ...opts, suppressError: false, crossOrigin: "throw" }
+        : undefined,
     );
   }
   if (

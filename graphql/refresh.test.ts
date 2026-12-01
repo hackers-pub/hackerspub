@@ -7,6 +7,7 @@ import {
   accountTable,
   pollOptionTable,
   pollTable,
+  pollVoteTable,
   postTable,
 } from "@hackerspub/models/schema";
 import { encodeGlobalID } from "@pothos/plugin-relay";
@@ -717,5 +718,245 @@ test("reply recovery distinguishes named replies, votes, and mismatched publishe
     assert.equal(linked.id, reply.id);
     assert.equal(linked.replyTargetIri, pollIri);
     assert.equal(linked.replyTargetId, parent.id);
+  });
+});
+
+test("poll refresh preserves votes on incomplete options and fetches tallies unsigned", async () => {
+  await withRollback(async (tx) => {
+    const moderator = await makeModerator(tx, {
+      username: "refreshpollmod",
+      name: "Refresh Poll Moderator",
+      email: "refreshpollmod@example.com",
+    });
+    const author = await insertRemoteActor(tx, {
+      username: "refreshpollauthor",
+      name: "Poll Author",
+      host: "remote.example",
+    });
+    const post = await insertRemotePost(tx, { actorId: author.id });
+    await tx
+      .update(postTable)
+      .set({ type: "Question" })
+      .where(eq(postTable.id, post.id));
+    const ends = new Date("2027-01-01T00:00:00Z");
+    await tx
+      .insert(pollTable)
+      .values({ postId: post.id, multiple: true, ends });
+    const choices = ["First option", "Second option"];
+    await tx
+      .insert(pollOptionTable)
+      .values(
+        choices.map((title, index) => ({ postId: post.id, index, title })),
+      );
+    await tx.insert(pollVoteTable).values(
+      choices.map((_, optionIndex) => ({
+        postId: post.id,
+        optionIndex,
+        actorId: moderator.actor.id,
+      })),
+    );
+    const linkedOption = new URL(post.iri + "/option");
+    const tally = new URL(post.iri + "/votes");
+    const signed: string[] = [];
+    const unsigned: string[] = [];
+    const fedCtx = Object.assign(
+      createFedCtx(tx, {
+        lookupObject: () =>
+          Promise.resolve(
+            new vocab.Question({
+              id: new URL(post.iri),
+              attribution: new URL(author.iri),
+              to: vocab.PUBLIC_COLLECTION,
+              content: "Pick an option",
+              endTime: Temporal.Instant.from(ends.toISOString()),
+              inclusiveOptions: [
+                new vocab.Note({ name: choices[0] }),
+                linkedOption,
+              ],
+            }),
+          ),
+      }),
+      {
+        documentLoader: (async (uri) => {
+          unsigned.push(uri);
+          return {
+            document: await new vocab.Collection({
+              id: tally,
+              totalItems: 8,
+            }).toJsonLd(),
+            documentUrl: uri,
+            contextUrl: null,
+          };
+        }) satisfies DocumentLoader,
+      },
+    );
+    let option: vocab.Note | undefined;
+    fedCtx.getSignedRefreshDocumentLoader = () =>
+      Promise.resolve(async (uri) => {
+        signed.push(uri);
+        if (option == null)
+          throw new FetchError(uri, "503 Service Unavailable");
+        return {
+          document: await option.toJsonLd(),
+          documentUrl: uri,
+          contextUrl: null,
+        };
+      });
+    const refresh = async () => {
+      const result = await execute({
+        schema,
+        document: refreshMutation,
+        variableValues: {
+          uri: post.iri,
+          fetchAsAccountId: encodeGlobalID("Account", moderator.id),
+        },
+        contextValue: makeUserContext(tx, moderator, { fedCtx }),
+        onError: "NO_PROPAGATE",
+      });
+      assert.equal(result.errors, undefined);
+      assert.equal(refreshTypename(result.data), "RefreshRemoteObjectPayload");
+    };
+    await refresh();
+    option = new vocab.Note({ id: linkedOption });
+    await refresh();
+    option = new vocab.Note({
+      id: new URL("https://other.example/posts/option"),
+      name: choices[1],
+    });
+    await refresh();
+    option = new vocab.Note({
+      id: linkedOption,
+      name: choices[1],
+      replies: tally,
+    });
+    await refresh();
+    assert.deepEqual(
+      signed,
+      Array.from({ length: 4 }, () => linkedOption.href),
+    );
+    assert.deepEqual(unsigned, [tally.href]);
+    const options = await tx.query.pollOptionTable.findMany({
+      where: { postId: post.id },
+      orderBy: { index: "asc" },
+    });
+    assert.deepEqual(
+      options.map(({ title }) => title),
+      choices,
+    );
+    assert.equal(options[1].votesCount, 8);
+    const votes = await tx.query.pollVoteTable.findMany({
+      where: { postId: post.id },
+      orderBy: { optionIndex: "asc" },
+    });
+    assert.deepEqual(
+      votes.map(({ optionIndex }) => optionIndex),
+      [0, 1],
+    );
+  });
+});
+
+test("delegated refresh signs a new translator lookup and leaves their collections unsigned", async () => {
+  await withRollback(async (tx) => {
+    const moderator = await makeModerator(tx, {
+      username: "refreshtranslatormod",
+      name: "Refresh Translator Moderator",
+      email: "refreshtranslatormod@example.com",
+    });
+    const signer = await insertAccountWithActor(tx, {
+      username: "refreshtranslatorsigner",
+      name: "Refresh Translator Signer",
+      email: "refreshtranslatorsigner@example.com",
+    });
+    const author = await insertRemoteActor(tx, {
+      username: "refreshtranslatorauthor",
+      name: "Article Author",
+      host: "remote.example",
+    });
+    const articleIri = new URL("https://remote.example/articles/translated");
+    const translatorIri = new URL("https://remote.example/users/translator");
+    const followers = new URL(translatorIri.href + "/followers");
+    const following = new URL(translatorIri.href + "/following");
+    const featured = new URL(translatorIri.href + "/featured");
+    const translator = new vocab.Person({
+      id: translatorIri,
+      preferredUsername: "translator",
+      inbox: new URL(translatorIri.href + "/inbox"),
+      followers,
+      following,
+      featured,
+    });
+    const signed: string[] = [];
+    const unsigned: string[] = [];
+    const fedCtx = Object.assign(
+      createFedCtx(tx, {
+        lookupObject: async (uri, options) => {
+          if (uri.toString() === articleIri.href)
+            return new vocab.Article({
+              id: articleIri,
+              attribution: new URL(author.iri),
+              to: vocab.PUBLIC_COLLECTION,
+              contents: [
+                new vocab.LanguageString("Original article", "en"),
+                new vocab.LanguageString("번역 기사", "ko"),
+              ],
+              translations: [
+                new vocab.Translation({
+                  language: new Intl.Locale("ko"),
+                  original: articleIri,
+                  translators: [translatorIri],
+                }),
+              ],
+            });
+          assert.equal(uri.toString(), translatorIri.href);
+          assert.ok(options?.documentLoader);
+          const response = await options.documentLoader(translatorIri.href);
+          return await vocab.Person.fromJsonLd(response.document);
+        },
+      }),
+      {
+        documentLoader: (async (uri) => {
+          unsigned.push(uri);
+          return {
+            document: await new vocab.Collection({
+              id: new URL(uri),
+              totalItems: 3,
+            }).toJsonLd(),
+            documentUrl: uri,
+            contextUrl: null,
+          };
+        }) satisfies DocumentLoader,
+      },
+    );
+    fedCtx.getSignedRefreshDocumentLoader = (id) => {
+      assert.equal(id, signer.account.id);
+      return Promise.resolve(async (uri) => {
+        signed.push(uri);
+        return {
+          document: await translator.toJsonLd(),
+          documentUrl: uri,
+          contextUrl: null,
+        };
+      });
+    };
+    const result = await execute({
+      schema,
+      document: refreshMutation,
+      variableValues: {
+        uri: articleIri.href,
+        fetchAsAccountId: encodeGlobalID("Account", signer.account.id),
+      },
+      contextValue: makeUserContext(tx, moderator, { fedCtx }),
+      onError: "NO_PROPAGATE",
+    });
+    assert.equal(result.errors, undefined);
+    assert.equal(refreshTypename(result.data), "RefreshRemoteObjectPayload");
+    assert.deepEqual(signed, [translatorIri.href]);
+    assert.deepEqual(unsigned.sort(), [followers.href, following.href].sort());
+    const stored = await tx.query.actorTable.findFirst({
+      where: { iri: translatorIri.href },
+    });
+    assert.ok(stored);
+    assert.equal(stored.followersCount, 3);
+    assert.equal(stored.followeesCount, 3);
   });
 });
