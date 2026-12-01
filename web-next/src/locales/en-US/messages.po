@@ -882,6 +882,10 @@ msgstr "An unexpected error occurred. Please try again later."
 msgid "Analytics"
 msgstr "Analytics"
 
+#: src/routes/(root)/admin/refresh.tsx:162
+msgid "Anonymous (unsigned)"
+msgstr "Anonymous (unsigned)"
+
 #: src/components/article-composer/ArticleComposer.tsx:86
 msgid "Another member saved a newer revision while you were editing. Your changes are still here. Choose whether to overwrite the server version with your edits or discard your edits and load the latest version."
 msgstr "Another member saved a newer revision while you were editing. Your changes are still here. Choose whether to overwrite the server version with your edits or discard your edits and load the latest version."
@@ -1359,6 +1363,10 @@ msgstr "Clear"
 msgid "Clear penalty"
 msgstr "Clear penalty"
 
+#: src/routes/(root)/admin/refresh.tsx:193
+msgid "Clear selection"
+msgstr "Clear selection"
+
 #: src/components/WebPushNotificationSettings.tsx:383
 msgid "Clicking a notification opens your notifications page."
 msgstr "Clicking a notification opens your notifications page."
@@ -1522,7 +1530,7 @@ msgstr "Could not load profile."
 msgid "Could not record the action"
 msgstr "Could not record the action"
 
-#: src/components/RefreshFromOriginItem.tsx:68
+#: src/components/RefreshFromOriginItem.tsx:73
 msgid "Could not refresh this from its origin."
 msgstr "Could not refresh this from its origin."
 
@@ -1546,7 +1554,7 @@ msgstr "Could not remove previous account"
 msgid "Could not request conversion"
 msgstr "Could not request conversion"
 
-#: src/routes/(root)/admin/refresh.tsx:127
+#: src/routes/(root)/admin/refresh.tsx:296
 msgid "Could not resolve that as a remote object."
 msgstr "Could not resolve that as a remote object."
 
@@ -1559,6 +1567,14 @@ msgstr "Could not resolve the appeal"
 #: src/components/QuotedNoteCard.tsx:378
 msgid "Could not revoke quote"
 msgstr "Could not revoke quote"
+
+#: src/routes/(root)/admin/refresh.tsx:204
+msgid "Could not search accounts."
+msgstr "Could not search accounts."
+
+#: src/routes/(root)/admin/refresh.tsx:295
+msgid "Could not sign as that account."
+msgstr "Could not sign as that account."
 
 #: src/components/AppealDialog.tsx:108
 #: src/components/AppealDialog.tsx:116
@@ -2396,9 +2412,9 @@ msgstr "Failed to recompute news scores."
 msgid "Failed to record the review."
 msgstr "Failed to record the review."
 
-#: src/components/RefreshFromOriginItem.tsx:83
-#: src/components/RefreshFromOriginItem.tsx:90
-#: src/routes/(root)/admin/refresh.tsx:142
+#: src/components/RefreshFromOriginItem.tsx:88
+#: src/components/RefreshFromOriginItem.tsx:95
+#: src/routes/(root)/admin/refresh.tsx:311
 msgid "Failed to refresh from origin."
 msgstr "Failed to refresh from origin."
 
@@ -2592,6 +2608,10 @@ msgstr "Fediverse servers"
 #: src/components/AppSidebar.tsx:299
 msgid "Feed"
 msgstr "Feed"
+
+#: src/routes/(root)/admin/refresh.tsx:175
+msgid "Fetch as"
+msgstr "Fetch as"
 
 #: src/components/NewsStoryHeader.tsx:159
 msgid "First shared"
@@ -2815,7 +2835,7 @@ msgstr "Hackers' Pub: Admin · News"
 #~ msgid "Hackers' Pub: Admin · News scores"
 #~ msgstr "Hackers' Pub: Admin · News scores"
 
-#: src/routes/(root)/admin/refresh.tsx:152
+#: src/routes/(root)/admin/refresh.tsx:321
 msgid "Hackers' Pub: Admin · Refresh remote object"
 msgstr "Hackers' Pub: Admin · Refresh remote object"
 
@@ -2880,7 +2900,7 @@ msgstr "Hackers' Pub: Search"
 msgid "Hackers' Pub: Search results for {0}"
 msgstr "Hackers' Pub: Search results for {0}"
 
-#: src/routes/(root)/admin/refresh.tsx:186
+#: src/routes/(root)/admin/refresh.tsx:355
 msgid "Handle, URL, or IRI"
 msgstr "Handle, URL, or IRI"
 
@@ -3193,8 +3213,8 @@ msgstr "Last activity"
 msgid "Last recomputed:"
 msgstr "Last recomputed:"
 
-#: src/routes/(root)/admin/refresh.tsx:207
-#: src/routes/(root)/admin/refresh.tsx:222
+#: src/routes/(root)/admin/refresh.tsx:381
+#: src/routes/(root)/admin/refresh.tsx:396
 msgid "Last refreshed:"
 msgstr "Last refreshed:"
 
@@ -3826,6 +3846,10 @@ msgstr "No invitation tree data yet."
 msgid "No invitations left"
 msgstr "No invitations left"
 
+#: src/routes/(root)/admin/refresh.tsx:203
+msgid "No matching accounts"
+msgstr "No matching accounts"
+
 #: src/routes/(root)/search.tsx:186
 msgid "No matching object found"
 msgstr "No matching object found"
@@ -4069,8 +4093,8 @@ msgstr "One of these versions has no recorded baseline, so its changes cannot be
 msgid "Only hostnames with enough views are shown. Paths and queries are never collected."
 msgstr "Only hostnames with enough views are shown. Paths and queries are never collected."
 
-#: src/components/RefreshFromOriginItem.tsx:78
-#: src/routes/(root)/admin/refresh.tsx:134
+#: src/components/RefreshFromOriginItem.tsx:83
+#: src/routes/(root)/admin/refresh.tsx:303
 msgid "Only moderators can refresh remote objects."
 msgstr "Only moderators can refresh remote objects."
 
@@ -4385,7 +4409,7 @@ msgid "Popular"
 msgstr "Popular"
 
 #. placeholder {0}: post().actor.rawName ?? post().actor.handle
-#: src/routes/(root)/admin/refresh.tsx:228
+#: src/routes/(root)/admin/refresh.tsx:402
 msgid "Post by {0}"
 msgstr "Post by {0}"
 
@@ -4630,7 +4654,7 @@ msgstr "Quotes"
 msgid "Quoting is not available for this post"
 msgstr "Quoting is not available for this post"
 
-#: src/routes/(root)/admin/refresh.tsx:176
+#: src/routes/(root)/admin/refresh.tsx:345
 msgid "Re-fetch a remote actor or post from its origin server and overwrite the cached copy. Enter a fediverse handle, profile URL, or ActivityPub IRI."
 msgstr "Re-fetch a remote actor or post from its origin server and overwrite the cached copy. Enter a fediverse handle, profile URL, or ActivityPub IRI."
 
@@ -4753,28 +4777,28 @@ msgid "Referrers"
 msgstr "Referrers"
 
 #: src/components/AdminTabs.tsx:61
-#: src/routes/(root)/admin/refresh.tsx:200
+#: src/routes/(root)/admin/refresh.tsx:374
 msgid "Refresh"
 msgstr "Refresh"
 
-#: src/routes/(root)/admin/refresh.tsx:174
+#: src/routes/(root)/admin/refresh.tsx:343
 msgid "Refresh a remote actor or post"
 msgstr "Refresh a remote actor or post"
 
-#: src/components/RefreshFromOriginItem.tsx:105
+#: src/components/RefreshFromOriginItem.tsx:110
 msgid "Refresh from origin"
 msgstr "Refresh from origin"
 
-#: src/routes/(root)/admin/refresh.tsx:170
+#: src/routes/(root)/admin/refresh.tsx:339
 msgid "Refresh remote object"
 msgstr "Refresh remote object"
 
-#: src/components/RefreshFromOriginItem.tsx:65
-#: src/routes/(root)/admin/refresh.tsx:124
+#: src/components/RefreshFromOriginItem.tsx:70
+#: src/routes/(root)/admin/refresh.tsx:290
 msgid "Refreshed from origin."
 msgstr "Refreshed from origin."
 
-#: src/routes/(root)/admin/refresh.tsx:200
+#: src/routes/(root)/admin/refresh.tsx:374
 msgid "Refreshing…"
 msgstr "Refreshing…"
 
@@ -5192,8 +5216,8 @@ msgstr "Saving…"
 
 #: src/components/admin/AdminAccountsTable.tsx:280
 #: src/components/AppSidebar.tsx:449
-#: src/components/SearchForm.tsx:65
-#: src/components/SearchForm.tsx:80
+#: src/components/SearchForm.tsx:67
+#: src/components/SearchForm.tsx:84
 #: src/routes/(root)/admin/moderation/index.tsx:193
 msgid "Search"
 msgstr "Search"
@@ -5218,7 +5242,7 @@ msgstr "Search by name or username…"
 msgid "Search engines"
 msgstr "Search engines"
 
-#: src/components/SearchForm.tsx:64
+#: src/components/SearchForm.tsx:66
 msgid "Search posts…"
 msgstr "Search posts…"
 
@@ -5227,7 +5251,11 @@ msgstr "Search posts…"
 msgid "Search results for {0}"
 msgstr "Search results for {0}"
 
-#: src/components/SearchForm.tsx:82
+#: src/routes/(root)/admin/refresh.tsx:201
+msgid "Searching accounts…"
+msgstr "Searching accounts…"
+
+#: src/components/SearchForm.tsx:86
 msgid "Searching…"
 msgstr "Searching…"
 
@@ -7062,7 +7090,7 @@ msgstr "You must be signed in to publish an article"
 msgid "You must be signed in to save a draft"
 msgstr "You must be signed in to save a draft"
 
-#: src/components/RefreshFromOriginItem.tsx:73
+#: src/components/RefreshFromOriginItem.tsx:78
 msgid "You must be signed in."
 msgstr "You must be signed in."
 

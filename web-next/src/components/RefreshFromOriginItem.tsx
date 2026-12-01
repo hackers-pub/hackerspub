@@ -1,6 +1,7 @@
 import { graphql } from "relay-runtime";
 import { createMutation } from "solid-relay";
 import { DropdownMenuItem } from "~/components/ui/dropdown-menu.tsx";
+import { useViewer } from "~/contexts/ViewerContext.tsx";
 import { showToast } from "~/components/ui/toast.tsx";
 import { useLingui } from "~/lib/i18n/macro.ts";
 import IconRefreshCw from "~icons/lucide/refresh-cw";
@@ -14,9 +15,10 @@ import type { RefreshFromOriginItem_refresh_Mutation } from "~/__generated__/Ref
 const refreshMutation = graphql`
   mutation RefreshFromOriginItem_refresh_Mutation(
     $uri: String!
+    $fetchAsAccountId: ID!
     $locale: Locale
   ) {
-    refreshRemoteObject(input: { uri: $uri }) {
+    refreshRemoteObject(input: { uri: $uri, fetchAsAccountId: $fetchAsAccountId }) {
       __typename
       ... on RefreshRemoteObjectPayload {
         actor {
@@ -53,12 +55,15 @@ export interface RefreshFromOriginItemProps {
  */
 export function RefreshFromOriginItem(props: RefreshFromOriginItemProps) {
   const { i18n, t } = useLingui();
+  const viewer = useViewer();
   const [commitRefresh, isRefreshing] =
     createMutation<RefreshFromOriginItem_refresh_Mutation>(refreshMutation);
 
   const handleRefresh = () => {
+    const fetchAsAccountId = viewer.id();
+    if (fetchAsAccountId == null) return;
     commitRefresh({
-      variables: { uri: props.uri, locale: i18n.locale },
+      variables: { uri: props.uri, locale: i18n.locale, fetchAsAccountId },
       onCompleted(response) {
         const typename = response.refreshRemoteObject.__typename;
         if (typename === "RefreshRemoteObjectPayload") {
@@ -98,7 +103,7 @@ export function RefreshFromOriginItem(props: RefreshFromOriginItemProps) {
   return (
     <DropdownMenuItem
       class="cursor-pointer"
-      disabled={isRefreshing()}
+      disabled={isRefreshing() || viewer.id() == null}
       onSelect={handleRefresh}
     >
       <IconRefreshCw class="size-4" />

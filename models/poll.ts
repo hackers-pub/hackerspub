@@ -161,26 +161,29 @@ export async function persistPoll(
   db: Database,
   question: vocab.Question,
   postId: Uuid,
+  options?: Parameters<vocab.Question["getInclusiveOptions"]>[0],
 ): Promise<Poll | undefined> {
   const endTime =
     question.endTime ??
     (question.closed instanceof Temporal.Instant ? question.closed : null);
   if (endTime == null) return undefined;
   let multiple = true;
-  let options = await Array.fromAsync(question.getInclusiveOptions());
-  if (options.length < 1) {
-    options = await Array.fromAsync(question.getExclusiveOptions());
+  let pollOptions = await Array.fromAsync(
+    question.getInclusiveOptions(options),
+  );
+  if (pollOptions.length < 1) {
+    pollOptions = await Array.fromAsync(question.getExclusiveOptions(options));
     multiple = false;
   }
   const seenOptionTitles = new Set<string>();
-  options = options.filter((option) => {
+  pollOptions = pollOptions.filter((option) => {
     const title = option.name?.toString();
     if (title == null) return true;
     if (seenOptionTitles.has(title)) return false;
     seenOptionTitles.add(title);
     return true;
   });
-  if (options.length < 1) return undefined;
+  if (pollOptions.length < 1) return undefined;
   const ends = toDate(endTime);
   if (ends == null) return undefined;
   const values: NewPoll = {
@@ -203,7 +206,7 @@ export async function persistPoll(
   // options that were removed or whose index shifted (reordered).
   const newOptionTitles = new Map<string, number>();
   let i = 0;
-  for (const option of options) {
+  for (const option of pollOptions) {
     const title = option.name?.toString();
     if (title != null) newOptionTitles.set(title, i);
     i++;
@@ -241,7 +244,7 @@ export async function persistPoll(
   }
 
   const optionValues: NewPollOption[] = [];
-  for (const [index, option] of options.entries()) {
+  for (const [index, option] of pollOptions.entries()) {
     const values = await getPollOptionValues(option, postId, index);
     if (values != null) optionValues.push(values);
   }

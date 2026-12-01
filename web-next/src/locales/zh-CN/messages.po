@@ -882,6 +882,10 @@ msgstr "发生了意外错误。请稍后再试。"
 msgid "Analytics"
 msgstr "分析"
 
+#: src/routes/(root)/admin/refresh.tsx:162
+msgid "Anonymous (unsigned)"
+msgstr "匿名（无签名）"
+
 #: src/components/article-composer/ArticleComposer.tsx:86
 msgid "Another member saved a newer revision while you were editing. Your changes are still here. Choose whether to overwrite the server version with your edits or discard your edits and load the latest version."
 msgstr "在你编辑期间，另一位成员保存了更新的版本。你的更改仍然保留。请选择用你的编辑覆盖服务器版本，还是放弃编辑并加载最新版本。"
@@ -1359,6 +1363,10 @@ msgstr "清除"
 msgid "Clear penalty"
 msgstr "清除处罚"
 
+#: src/routes/(root)/admin/refresh.tsx:193
+msgid "Clear selection"
+msgstr "清除选择"
+
 #: src/components/WebPushNotificationSettings.tsx:383
 msgid "Clicking a notification opens your notifications page."
 msgstr "点击通知会打开你的通知页面。"
@@ -1522,7 +1530,7 @@ msgstr "无法加载个人资料。"
 msgid "Could not record the action"
 msgstr "无法记录处理"
 
-#: src/components/RefreshFromOriginItem.tsx:68
+#: src/components/RefreshFromOriginItem.tsx:73
 msgid "Could not refresh this from its origin."
 msgstr "无法从来源刷新此对象。"
 
@@ -1546,7 +1554,7 @@ msgstr "无法移除旧账户"
 msgid "Could not request conversion"
 msgstr "无法请求转换"
 
-#: src/routes/(root)/admin/refresh.tsx:127
+#: src/routes/(root)/admin/refresh.tsx:296
 msgid "Could not resolve that as a remote object."
 msgstr "无法将其解析为远程对象。"
 
@@ -1559,6 +1567,14 @@ msgstr "无法处理申诉"
 #: src/components/QuotedNoteCard.tsx:378
 msgid "Could not revoke quote"
 msgstr "无法撤销引用"
+
+#: src/routes/(root)/admin/refresh.tsx:204
+msgid "Could not search accounts."
+msgstr "无法搜索账户。"
+
+#: src/routes/(root)/admin/refresh.tsx:295
+msgid "Could not sign as that account."
+msgstr "无法使用该账户签名。"
 
 #: src/components/AppealDialog.tsx:108
 #: src/components/AppealDialog.tsx:116
@@ -2392,9 +2408,9 @@ msgstr "无法重新计算新闻评分。"
 msgid "Failed to record the review."
 msgstr "未能记录审核结果。"
 
-#: src/components/RefreshFromOriginItem.tsx:83
-#: src/components/RefreshFromOriginItem.tsx:90
-#: src/routes/(root)/admin/refresh.tsx:142
+#: src/components/RefreshFromOriginItem.tsx:88
+#: src/components/RefreshFromOriginItem.tsx:95
+#: src/routes/(root)/admin/refresh.tsx:311
 msgid "Failed to refresh from origin."
 msgstr "从来源刷新失败。"
 
@@ -2588,6 +2604,10 @@ msgstr "联邦宇宙服务器"
 #: src/components/AppSidebar.tsx:299
 msgid "Feed"
 msgstr "订阅流"
+
+#: src/routes/(root)/admin/refresh.tsx:175
+msgid "Fetch as"
+msgstr "获取时使用的账户"
 
 #: src/components/NewsStoryHeader.tsx:159
 msgid "First shared"
@@ -2811,7 +2831,7 @@ msgstr "Hackers' Pub：管理 · 新闻"
 #~ msgid "Hackers' Pub: Admin · News scores"
 #~ msgstr "Hackers' Pub：管理 · 新闻评分"
 
-#: src/routes/(root)/admin/refresh.tsx:152
+#: src/routes/(root)/admin/refresh.tsx:321
 msgid "Hackers' Pub: Admin · Refresh remote object"
 msgstr "Hackers' Pub：管理 · 刷新远程对象"
 
@@ -2876,7 +2896,7 @@ msgstr "Hackers' Pub：搜索"
 msgid "Hackers' Pub: Search results for {0}"
 msgstr "Hackers' Pub：{0} 的搜索结果"
 
-#: src/routes/(root)/admin/refresh.tsx:186
+#: src/routes/(root)/admin/refresh.tsx:355
 msgid "Handle, URL, or IRI"
 msgstr "用户名、URL 或 IRI"
 
@@ -3189,8 +3209,8 @@ msgstr "最近活动"
 msgid "Last recomputed:"
 msgstr "上次重新计算："
 
-#: src/routes/(root)/admin/refresh.tsx:207
-#: src/routes/(root)/admin/refresh.tsx:222
+#: src/routes/(root)/admin/refresh.tsx:381
+#: src/routes/(root)/admin/refresh.tsx:396
 msgid "Last refreshed:"
 msgstr "上次刷新："
 
@@ -3822,6 +3842,10 @@ msgstr "还没有邀请树数据。"
 msgid "No invitations left"
 msgstr "没有剩余邀请名额"
 
+#: src/routes/(root)/admin/refresh.tsx:203
+msgid "No matching accounts"
+msgstr "没有匹配的账户"
+
 #: src/routes/(root)/search.tsx:186
 msgid "No matching object found"
 msgstr "未找到匹配的对象"
@@ -4065,8 +4089,8 @@ msgstr "其中一个版本没有记录基准原文，因此无法显示其变更
 msgid "Only hostnames with enough views are shown. Paths and queries are never collected."
 msgstr "仅显示查看次数足够多的主机名。我们绝不会收集路径和查询参数。"
 
-#: src/components/RefreshFromOriginItem.tsx:78
-#: src/routes/(root)/admin/refresh.tsx:134
+#: src/components/RefreshFromOriginItem.tsx:83
+#: src/routes/(root)/admin/refresh.tsx:303
 msgid "Only moderators can refresh remote objects."
 msgstr "只有版主可以刷新远程对象。"
 
@@ -4381,7 +4405,7 @@ msgid "Popular"
 msgstr "热门"
 
 #. placeholder {0}: post().actor.rawName ?? post().actor.handle
-#: src/routes/(root)/admin/refresh.tsx:228
+#: src/routes/(root)/admin/refresh.tsx:402
 msgid "Post by {0}"
 msgstr "{0} 的内容"
 
@@ -4626,7 +4650,7 @@ msgstr "引用"
 msgid "Quoting is not available for this post"
 msgstr "无法引用此内容。"
 
-#: src/routes/(root)/admin/refresh.tsx:176
+#: src/routes/(root)/admin/refresh.tsx:345
 msgid "Re-fetch a remote actor or post from its origin server and overwrite the cached copy. Enter a fediverse handle, profile URL, or ActivityPub IRI."
 msgstr "从来源服务器重新获取远程账户或内容，并覆盖缓存的副本。请输入联邦宇宙用户名、个人资料 URL 或 ActivityPub IRI。"
 
@@ -4749,28 +4773,28 @@ msgid "Referrers"
 msgstr "访问来源"
 
 #: src/components/AdminTabs.tsx:61
-#: src/routes/(root)/admin/refresh.tsx:200
+#: src/routes/(root)/admin/refresh.tsx:374
 msgid "Refresh"
 msgstr "刷新"
 
-#: src/routes/(root)/admin/refresh.tsx:174
+#: src/routes/(root)/admin/refresh.tsx:343
 msgid "Refresh a remote actor or post"
 msgstr "刷新远程账户或内容"
 
-#: src/components/RefreshFromOriginItem.tsx:105
+#: src/components/RefreshFromOriginItem.tsx:110
 msgid "Refresh from origin"
 msgstr "从来源刷新"
 
-#: src/routes/(root)/admin/refresh.tsx:170
+#: src/routes/(root)/admin/refresh.tsx:339
 msgid "Refresh remote object"
 msgstr "刷新远程对象"
 
-#: src/components/RefreshFromOriginItem.tsx:65
-#: src/routes/(root)/admin/refresh.tsx:124
+#: src/components/RefreshFromOriginItem.tsx:70
+#: src/routes/(root)/admin/refresh.tsx:290
 msgid "Refreshed from origin."
 msgstr "已从来源刷新。"
 
-#: src/routes/(root)/admin/refresh.tsx:200
+#: src/routes/(root)/admin/refresh.tsx:374
 msgid "Refreshing…"
 msgstr "正在刷新…"
 
@@ -5188,8 +5212,8 @@ msgstr "保存中…"
 
 #: src/components/admin/AdminAccountsTable.tsx:280
 #: src/components/AppSidebar.tsx:449
-#: src/components/SearchForm.tsx:65
-#: src/components/SearchForm.tsx:80
+#: src/components/SearchForm.tsx:67
+#: src/components/SearchForm.tsx:84
 #: src/routes/(root)/admin/moderation/index.tsx:193
 msgid "Search"
 msgstr "搜索"
@@ -5214,7 +5238,7 @@ msgstr "按名称或用户名搜索…"
 msgid "Search engines"
 msgstr "搜索引擎"
 
-#: src/components/SearchForm.tsx:64
+#: src/components/SearchForm.tsx:66
 msgid "Search posts…"
 msgstr "搜索内容…"
 
@@ -5223,7 +5247,11 @@ msgstr "搜索内容…"
 msgid "Search results for {0}"
 msgstr "{0}的搜索结果"
 
-#: src/components/SearchForm.tsx:82
+#: src/routes/(root)/admin/refresh.tsx:201
+msgid "Searching accounts…"
+msgstr "正在搜索账户…"
+
+#: src/components/SearchForm.tsx:86
 msgid "Searching…"
 msgstr "搜索中…"
 
@@ -7058,7 +7086,7 @@ msgstr "您必须登录才能发布文章"
 msgid "You must be signed in to save a draft"
 msgstr "您必须登录才能保存草稿"
 
-#: src/components/RefreshFromOriginItem.tsx:73
+#: src/components/RefreshFromOriginItem.tsx:78
 msgid "You must be signed in."
 msgstr "请先登录。"
 

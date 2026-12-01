@@ -4462,7 +4462,7 @@ type Mutation {
   redeemInvitationLink(email: Email!, id: UUID!, locale: Locale!, verifyUrl: URITemplate!): RedeemInvitationLinkResult!
 
   """
-  Re-fetch a remote actor or post and overwrite its cached row. Moderator-only; raises `NotAuthenticatedError` for guests, `NotAuthorizedError` for non-moderators, and `InvalidInputError` when the URI cannot be resolved, resolves to neither an actor nor a post, or points at a local object.
+  Re-fetch a remote actor or post and overwrite its cached row. Moderator-only; raises `NotAuthenticatedError` for guests, `NotAuthorizedError` for non-moderators, and `InvalidInputError` when the URI cannot be resolved, resolves to neither an actor nor a post, points at a local object, or the selected account cannot sign. Uses an unsigned origin request when `fetchAsAccountId` is omitted or `null`.
   """
   refreshRemoteObject(
     """
@@ -7807,13 +7807,18 @@ input RefreshRemoteObjectInput {
   clientMutationId: ID
 
   """
+  A local `Account.id` to sign the target and required ActivityPub dependencies. Omit or pass `null` for an unsigned refetch. The calling moderator retains their own local permissions.
+  """
+  fetchAsAccountId: ID
+
+  """
   The object to refresh, given as its ActivityPub IRI, an HTTP URL, or a `@user@host` handle. Resolved via the same federation lookup as `searchObject`. Must point to a remote object: refreshing a local actor or post raises `InvalidInputError`.
   """
   uri: String!
 }
 
 """
-The refreshed object. Exactly one of `actor` or `post` is non-`null`, matching whichever kind the URI resolved to.
+Successful refresh. Both fields are `null` when the refreshed post is hidden from the calling moderator.
 """
 type RefreshRemoteObjectPayload {
   """The refreshed remote actor, or `null` when the URI resolved to a post."""
@@ -7825,13 +7830,13 @@ type RefreshRemoteObjectPayload {
   clientMutationId: ID
 
   """
-  The refreshed remote post, or `null` when the URI resolved to an actor.
+  The refreshed post if visible to the calling moderator, or `null` for a hidden post or a refreshed actor.
   """
   post: Post
 }
 
 """
-Result of refreshing a remote object: the refreshed actor or post on success, or a typed error.
+Result of refreshing a remote object: the refreshed actor or post when visible on success, or a typed error.
 """
 union RefreshRemoteObjectResult = InvalidInputError | NotAuthenticatedError | NotAuthorizedError | RefreshRemoteObjectPayload
 

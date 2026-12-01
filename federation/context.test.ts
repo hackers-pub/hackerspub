@@ -1,6 +1,11 @@
 import { assertStrictEquals } from "@std/assert";
 import test from "node:test";
-import type { Context, InboxContext } from "@fedify/fedify";
+import {
+  type ActorKeyPair,
+  type Context,
+  generateCryptoKeyPair,
+  type InboxContext,
+} from "@fedify/fedify";
 import type {
   AfterCommitTask,
   ApplicationContext,
@@ -138,4 +143,40 @@ test("inbox transactions rebind the Fedify context database", async () => {
   );
 
   assertStrictEquals(committed, true);
+});
+
+test("refresh signing uses an explicit RSA identity and has no unsigned fallback", async () => {
+  const raw = createFedifyContext({} as ContextData);
+  const keyId = new URL("https://example.com/actor#main-key");
+  const rsa = await generateCryptoKeyPair("RSASSA-PKCS1-v1_5");
+  const ed25519 = await generateCryptoKeyPair("Ed25519");
+  const pairs = [{ ...ed25519, keyId }] as ActorKeyPair[];
+  const loader = raw.documentLoader;
+  const identities: unknown[] = [];
+  raw.getActorKeyPairs = (identifier) => {
+    assertStrictEquals(identifier, "recipient");
+    return Promise.resolve(pairs);
+  };
+  raw.getDocumentLoader = ((value: unknown) => {
+    identities.push(value);
+    return loader;
+  }) as typeof raw.getDocumentLoader;
+
+  const context = toApplicationContext(raw);
+  assertStrictEquals(
+    await context.getSignedRefreshDocumentLoader?.("recipient"),
+    null,
+  );
+  assertStrictEquals(identities.length, 0);
+
+  pairs.push({ ...rsa, keyId } as ActorKeyPair);
+  assertStrictEquals(
+    await context.getSignedRefreshDocumentLoader?.("recipient"),
+    loader,
+  );
+  assertStrictEquals((identities[0] as { keyId: URL }).keyId, keyId);
+  assertStrictEquals(
+    (identities[0] as { privateKey: CryptoKey }).privateKey,
+    rsa.privateKey,
+  );
 });

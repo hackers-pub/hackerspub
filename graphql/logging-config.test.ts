@@ -3,7 +3,12 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { getLogger, type LogRecord, reset } from "@logtape/logtape";
+import {
+  getLogger,
+  type LogRecord,
+  reset,
+  withContext,
+} from "@logtape/logtape";
 import { redactByField } from "@logtape/redaction";
 import { isRoutineFederationError } from "./logFilter.ts";
 import {
@@ -116,6 +121,9 @@ test("development email contents reach only the console, not log files or Sentry
         };
       },
       logger: {
+        warn(message) {
+          sentryEvents.push(message);
+        },
         info(message) {
           sentryEvents.push(message);
         },
@@ -128,11 +136,28 @@ test("development email contents reach only the console, not log files or Sentry
       { body: "verification-code-ABC123" },
     );
     getLogger(["hackerspub", "runtime"]).info("Ordinary runtime log");
+    withContext({ remoteRefresh: true }, () => {
+      getLogger(["fedify", "vocab"]).warn("Remote response: {document}", {
+        document: "private-activitypub-body",
+      });
+      getLogger(["drizzle-orm"]).warn("SQL parameters: {parameters}", {
+        parameters: "private-stored-body",
+      });
+    });
+    getLogger(["fedify", "vocab"]).warn("Unscoped federation diagnostic");
   } finally {
     await reset();
   }
   const fileContents = await readFile(logFile, "utf8");
   assert.match(fileContents, /Ordinary runtime log/);
+  for (const output of [
+    fileContents,
+    consoleChunks.join(""),
+    JSON.stringify(sentryEvents),
+  ]) {
+    assert.match(output, /Unscoped federation diagnostic/);
+    assert.doesNotMatch(output, /private-(activitypub|stored)-body/);
+  }
   assert.doesNotMatch(fileContents, /verification-code-ABC123/);
   assert.match(consoleChunks.join(""), /verification-code-ABC123/);
   assert.match(JSON.stringify(sentryEvents), /Ordinary runtime log/);

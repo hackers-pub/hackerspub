@@ -156,6 +156,22 @@ export function toApplicationContext(
       context.getDocumentLoader(
         options as Parameters<typeof context.getDocumentLoader>[0],
       ),
+    async getSignedRefreshDocumentLoader(identifier) {
+      const keys = await context.getActorKeyPairs(identifier);
+      const rsa = keys.find(({ privateKey }) => {
+        const algorithm = privateKey.algorithm as RsaHashedKeyAlgorithm;
+        return (
+          algorithm.name === "RSASSA-PKCS1-v1_5" &&
+          algorithm.hash.name === "SHA-256"
+        );
+      });
+      return rsa == null
+        ? null
+        : context.getDocumentLoader({
+            keyId: rsa.keyId,
+            privateKey: rsa.privateKey,
+          });
+    },
     lookupObject: (value, options) =>
       context.lookupObject(
         value,

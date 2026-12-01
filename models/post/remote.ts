@@ -12,6 +12,7 @@ import {
   traverseCollection,
 } from "@fedify/vocab";
 import * as vocab from "@fedify/vocab";
+import { haveSameFe34Origin, haveSameIriOrigin } from "@fedify/vocab-runtime";
 import { getLogger } from "@logtape/logtape";
 import { assertNever } from "@std/assert/unstable-never";
 import {
@@ -240,6 +241,8 @@ async function resolveMentionedActors(
   options: {
     contextLoader?: DocumentLoader;
     documentLoader?: DocumentLoader;
+    featured?: boolean;
+    collectionDocumentLoader?: DocumentLoader;
   },
   fetchRemote = true,
 ): Promise<Actor[]> {
@@ -306,6 +309,10 @@ export async function persistPost(
     replies?: boolean;
     /** Preserve unavailable parents for validated, directly received DMs. */
     allowUnresolvedDirectReply?: boolean;
+    /** Recover verified direct replies whose parent is unavailable. */
+    lookupRecovery?: boolean;
+    /** Limit explicit moderator refresh to its target and required documents. */
+    moderatorRefresh?: boolean;
     /** Original declaration and result of the inbox poll-vote preflight. */
     replyTargetLookup?: { declared: URL; unavailable: boolean };
     depth?: number;
@@ -343,10 +350,9 @@ export async function persistPost(
   | undefined
 > {
   if (post.id == null || post.attributionId == null || post.content == null) {
-    logger.debug(
-      "Missing required fields (id, attributedTo, content): {post}",
-      { post },
-    );
+    logger.debug("Missing required post fields for {iri}", {
+      iri: post.id?.href,
+    });
     return;
   }
   const { db } = ctx;
@@ -375,6 +381,7 @@ export async function persistPost(
     db.query.postTable.findFirst({
       columns: {
         id: true,
+        visibility: true,
         updated: true,
         name: true,
         contentHtml: true,
@@ -422,7 +429,20 @@ export async function persistPost(
   // recursing, otherwise mint a fresh one at the top-level (handler) call.
   const overallSignal =
     options.signal ?? AbortSignal.timeout(PERSIST_POST_OVERALL_BUDGET_MS);
+  const lookupRecovery = options.lookupRecovery ?? false;
+  const moderatorRefresh = options.moderatorRefresh ?? false;
+  const collectionOptions = moderatorRefresh
+    ? {
+        featured: false,
+        collectionDocumentLoader: withDocumentLoaderTimeout(
+          ctx.documentLoader,
+          REMOTE_FETCH_TIMEOUT_MS,
+          overallSignal,
+        ),
+      }
+    : {};
   const opts = {
+    ...collectionOptions,
     contextLoader: fetchRemote ? options.contextLoader : disabledDocumentLoader,
     documentLoader: fetchRemote
       ? withDocumentLoaderTimeout(
@@ -444,7 +464,7 @@ export async function persistPost(
     nestedPersistence = true;
     actor = await persistActor(ctx, apActor, opts);
     if (actor == null) {
-      logger.debug("Failed to persist actor: {actor}", { actor: apActor });
+      logger.debug("Failed to persist actor {iri}", { iri: apActor.id?.href });
       return;
     }
   }
@@ -533,6 +553,8 @@ export async function persistPost(
         nestedPersistence = true;
         quotedPost = await persistPost(ctx, obj, {
           replies: false,
+          lookupRecovery,
+          moderatorRefresh,
           depth: depth + 1,
           maxDepth,
           maxReplies,
@@ -571,13 +593,45 @@ export async function persistPost(
   // lookup did not return a usable parent.
   const voteWithoutBody =
     voteName != null && post.content.toString().trim() === "";
+  const recoverDirectReply =
+    lookupRecovery &&
+    depth === 0 &&
+    post.replyTargetId != null &&
+    visibility === "direct";
+  const checkedPublisher =
+    !recoverDirectReply ||
+    (actor.iri === post.attributionId.href &&
+      (haveSameIriOrigin(post.id, post.attributionId) ||
+        haveSameFe34Origin(post.id, post.attributionId)));
   const allowUnresolved =
     depth === 0 &&
-    options.allowUnresolvedDirectReply &&
+    (options.allowUnresolvedDirectReply ||
+      (recoverDirectReply && checkedPublisher && recipients.size > 0)) &&
     visibility === "direct" &&
     !voteWithoutBody;
   const replyTargetLookup = depth === 0 ? options.replyTargetLookup : undefined;
   const declaredReplyTarget = replyTargetLookup?.declared ?? post.replyTargetId;
+  const checkVote =
+    recoverDirectReply &&
+    voteName != null &&
+    !(
+      existingPost?.visibility === "direct" &&
+      existingPost.replyTargetIri != null
+    );
+  async function cachedVote(
+    db: Database,
+    target: Pick<Post, "id" | "type"> | undefined,
+  ) {
+    if (!checkVote || target?.type !== "Question" || voteName == null)
+      return false;
+    return (
+      voteWithoutBody ||
+      (await db.query.pollOptionTable.findFirst({
+        columns: { index: true },
+        where: { postId: target.id, title: voteName },
+      })) != null
+    );
+  }
   let replyTarget:
     | (Post & { actor: Actor & { instance: Instance } })
     | undefined;
@@ -592,6 +646,7 @@ export async function persistPost(
               ? declaredReplyTarget
               : (post.replyTargetId ?? declaredReplyTarget),
           );
+    if (await cachedVote(db, replyTarget)) return;
     if (
       skipRemoteLookup &&
       replyTarget?.type === "Question" &&
@@ -607,6 +662,27 @@ export async function persistPost(
     }
     if (replyTarget == null && shouldRecurse && !skipRemoteLookup) {
       const apReplyTarget = await post.getReplyTarget(opts);
+      if (recoverDirectReply || moderatorRefresh)
+        overallSignal.throwIfAborted();
+      if (
+        checkVote &&
+        voteName != null &&
+        apReplyTarget instanceof vocab.Question
+      ) {
+        if (voteWithoutBody) return;
+        try {
+          if (
+            (await findRemoteVoteOption(apReplyTarget, voteName, {
+              ...opts,
+              suppressError: false,
+            })) != null
+          )
+            return;
+        } catch {
+          overallSignal.throwIfAborted();
+          return;
+        }
+      }
       if (isPostObject(apReplyTarget)) {
         nestedPersistence = true;
         replyTarget = await persistPost(ctx, apReplyTarget, {
@@ -636,12 +712,17 @@ export async function persistPost(
     }
   }
   const replies = options.replies ? await post.getReplies(opts) : null;
-  const shares = await post.getShares(opts);
-  logger.debug(
-    "Post visibility: {visibility} (drived from recipients {recipients} and " +
-      "mentions {mentions}).",
-    { visibility, recipients, to, cc, mentions },
-  );
+  const shares = await post.getShares({
+    ...opts,
+    documentLoader: opts.collectionDocumentLoader ?? opts.documentLoader,
+  });
+  if (!moderatorRefresh) {
+    logger.debug(
+      "Post visibility: {visibility} (derived from recipients {recipients} and " +
+        "mentions {mentions}).",
+      { visibility, recipients, to, cc, mentions },
+    );
+  }
   const { quotePolicy, quoteRequestPolicy } =
     quotePoliciesFromInteractionPolicy(post, visibility, actor.followersUrl);
   // Capture the reference before getQuoteAuthorization can replace its ID.
@@ -895,6 +976,14 @@ export async function persistPost(
   // concurrent persist of a newer version therefore cannot be overwritten.
   const unresolvedReply = declaredReplyTarget != null && replyTarget == null;
   const written = await runInTransaction(db, async (tx) => {
+    if (
+      checkVote &&
+      declaredReplyTarget != null &&
+      replyTarget == null &&
+      (await cachedVote(tx, await getPersistedPost(tx, declaredReplyTarget)))
+    ) {
+      return undefined;
+    }
     const replyTargetId = replyTarget?.id;
     const replyTargetIri =
       replyTargetId == null
@@ -948,12 +1037,16 @@ export async function persistPost(
     return await getPersistedPost(db, post.id);
   }
   const persistedPost = { ...written, actor };
-  await createTargetPostUpdatedNotifications(
-    db,
-    existingPost,
-    persistedPost,
-    actor,
-  );
+  const recoveredWithoutParent =
+    recoverDirectReply && persistedPost.replyTargetId == null;
+  if (!moderatorRefresh && !recoveredWithoutParent) {
+    await createTargetPostUpdatedNotifications(
+      db,
+      existingPost,
+      persistedPost,
+      actor,
+    );
+  }
   if (quoteAuthorizationIri != null && quotedPost != null) {
     await db
       .insert(quoteAuthorizationTable)
@@ -1183,9 +1276,19 @@ export async function persistPost(
   }
   let poll: Poll | undefined;
   if (post instanceof vocab.Question) {
-    poll = await persistPoll(db, post, persistedPost.id);
+    poll = await persistPoll(
+      db,
+      post,
+      persistedPost.id,
+      moderatorRefresh ? opts : undefined,
+    );
   }
-  if (depth === 0 && fetchRemote) {
+  if (
+    depth === 0 &&
+    fetchRemote &&
+    !moderatorRefresh &&
+    !recoveredWithoutParent
+  ) {
     await queueAfterCommit(ctx, () => {
       const db = ctx.rootDb ?? ctx.db;
       return enqueueEmojiReactionsBackfill(

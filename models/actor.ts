@@ -207,6 +207,8 @@ export async function persistActor(
     contextLoader?: DocumentLoader;
     documentLoader?: DocumentLoader;
     outbox?: boolean;
+    featured?: boolean;
+    collectionDocumentLoader?: DocumentLoader;
   } = {},
 ): Promise<
   | (Actor & {
@@ -277,6 +279,11 @@ export async function persistActor(
           ),
         };
   const getterOpts = { ...requestOptions, suppressError: true };
+  const collectionOpts = {
+    ...getterOpts,
+    documentLoader:
+      options.collectionDocumentLoader ?? getterOpts.documentLoader,
+  };
   throwIfRequestWorkAborted();
   const [attachments, avatar, header, followees, followers] = await Promise.all(
     [
@@ -285,12 +292,12 @@ export async function persistActor(
       trackRequestWork(actor.getImage(getterOpts)),
       trackRequestWork(
         getOptionalActorValue(actor.id, "following", () =>
-          actor.getFollowing(getterOpts),
+          actor.getFollowing(collectionOpts),
         ),
       ),
       trackRequestWork(
         getOptionalActorValue(actor.id, "followers", () =>
-          actor.getFollowers(getterOpts),
+          actor.getFollowers(collectionOpts),
         ),
       ),
     ],
@@ -406,7 +413,8 @@ export async function persistActor(
   ) {
     await refreshNewsScoresForActor(db, rows[0].id);
   }
-  const featured = await actor.getFeatured(getterOpts);
+  const featured =
+    options.featured === false ? null : await actor.getFeatured(getterOpts);
   throwIfRequestWorkAborted();
   if (featured != null) {
     const featuredPosts: Post[] = [];

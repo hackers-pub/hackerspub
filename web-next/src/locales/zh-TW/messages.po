@@ -882,6 +882,10 @@ msgstr "發生了意外錯誤。請稍後再試。"
 msgid "Analytics"
 msgstr "分析"
 
+#: src/routes/(root)/admin/refresh.tsx:162
+msgid "Anonymous (unsigned)"
+msgstr "匿名（未簽署）"
+
 #: src/components/article-composer/ArticleComposer.tsx:86
 msgid "Another member saved a newer revision while you were editing. Your changes are still here. Choose whether to overwrite the server version with your edits or discard your edits and load the latest version."
 msgstr "在你編輯期間，另一位成員儲存了更新的版本。你的變更仍然保留。請選擇用你的編輯覆寫伺服器版本，還是捨棄編輯並載入最新版本。"
@@ -1359,6 +1363,10 @@ msgstr "清除"
 msgid "Clear penalty"
 msgstr "清除處罰"
 
+#: src/routes/(root)/admin/refresh.tsx:193
+msgid "Clear selection"
+msgstr "清除選取"
+
 #: src/components/WebPushNotificationSettings.tsx:383
 msgid "Clicking a notification opens your notifications page."
 msgstr "點擊通知會開啟你的通知頁面。"
@@ -1522,7 +1530,7 @@ msgstr "無法載入個人資料。"
 msgid "Could not record the action"
 msgstr "無法記錄處置"
 
-#: src/components/RefreshFromOriginItem.tsx:68
+#: src/components/RefreshFromOriginItem.tsx:73
 msgid "Could not refresh this from its origin."
 msgstr "無法從來源重新整理此物件。"
 
@@ -1546,7 +1554,7 @@ msgstr "無法移除舊帳戶"
 msgid "Could not request conversion"
 msgstr "無法請求轉換"
 
-#: src/routes/(root)/admin/refresh.tsx:127
+#: src/routes/(root)/admin/refresh.tsx:296
 msgid "Could not resolve that as a remote object."
 msgstr "無法將其解析為遠端物件。"
 
@@ -1559,6 +1567,14 @@ msgstr "無法處理申訴"
 #: src/components/QuotedNoteCard.tsx:378
 msgid "Could not revoke quote"
 msgstr "無法撤銷引用"
+
+#: src/routes/(root)/admin/refresh.tsx:204
+msgid "Could not search accounts."
+msgstr "無法搜尋帳戶。"
+
+#: src/routes/(root)/admin/refresh.tsx:295
+msgid "Could not sign as that account."
+msgstr "無法使用該帳戶簽署。"
 
 #: src/components/AppealDialog.tsx:108
 #: src/components/AppealDialog.tsx:116
@@ -2392,9 +2408,9 @@ msgstr "無法重新計算新聞評分。"
 msgid "Failed to record the review."
 msgstr "未能記錄審核結果。"
 
-#: src/components/RefreshFromOriginItem.tsx:83
-#: src/components/RefreshFromOriginItem.tsx:90
-#: src/routes/(root)/admin/refresh.tsx:142
+#: src/components/RefreshFromOriginItem.tsx:88
+#: src/components/RefreshFromOriginItem.tsx:95
+#: src/routes/(root)/admin/refresh.tsx:311
 msgid "Failed to refresh from origin."
 msgstr "從來源重新整理失敗。"
 
@@ -2588,6 +2604,10 @@ msgstr "聯邦宇宙伺服器"
 #: src/components/AppSidebar.tsx:299
 msgid "Feed"
 msgstr "訂閱流"
+
+#: src/routes/(root)/admin/refresh.tsx:175
+msgid "Fetch as"
+msgstr "擷取時使用的帳戶"
 
 #: src/components/NewsStoryHeader.tsx:159
 msgid "First shared"
@@ -2811,7 +2831,7 @@ msgstr "Hackers' Pub：管理 · 新聞"
 #~ msgid "Hackers' Pub: Admin · News scores"
 #~ msgstr "Hackers' Pub：管理 · 新聞評分"
 
-#: src/routes/(root)/admin/refresh.tsx:152
+#: src/routes/(root)/admin/refresh.tsx:321
 msgid "Hackers' Pub: Admin · Refresh remote object"
 msgstr "Hackers' Pub：管理 · 重新整理遠端物件"
 
@@ -2876,7 +2896,7 @@ msgstr "Hackers' Pub：搜尋"
 msgid "Hackers' Pub: Search results for {0}"
 msgstr "Hackers' Pub：{0} 的搜尋結果"
 
-#: src/routes/(root)/admin/refresh.tsx:186
+#: src/routes/(root)/admin/refresh.tsx:355
 msgid "Handle, URL, or IRI"
 msgstr "使用者名稱、URL 或 IRI"
 
@@ -3189,8 +3209,8 @@ msgstr "最近活動"
 msgid "Last recomputed:"
 msgstr "上次重新計算："
 
-#: src/routes/(root)/admin/refresh.tsx:207
-#: src/routes/(root)/admin/refresh.tsx:222
+#: src/routes/(root)/admin/refresh.tsx:381
+#: src/routes/(root)/admin/refresh.tsx:396
 msgid "Last refreshed:"
 msgstr "上次重新整理："
 
@@ -3822,6 +3842,10 @@ msgstr "還沒有邀請樹資料。"
 msgid "No invitations left"
 msgstr "沒有剩餘邀請名額"
 
+#: src/routes/(root)/admin/refresh.tsx:203
+msgid "No matching accounts"
+msgstr "沒有符合的帳戶"
+
 #: src/routes/(root)/search.tsx:186
 msgid "No matching object found"
 msgstr "找不到相符的物件"
@@ -4065,8 +4089,8 @@ msgstr "其中一個版本沒有記錄基準原文，因此無法顯示其變更
 msgid "Only hostnames with enough views are shown. Paths and queries are never collected."
 msgstr "僅顯示瀏覽次數足夠多的主機名稱。我們絕不會收集路徑和查詢參數。"
 
-#: src/components/RefreshFromOriginItem.tsx:78
-#: src/routes/(root)/admin/refresh.tsx:134
+#: src/components/RefreshFromOriginItem.tsx:83
+#: src/routes/(root)/admin/refresh.tsx:303
 msgid "Only moderators can refresh remote objects."
 msgstr "只有版主可以重新整理遠端物件。"
 
@@ -4381,7 +4405,7 @@ msgid "Popular"
 msgstr "熱門"
 
 #. placeholder {0}: post().actor.rawName ?? post().actor.handle
-#: src/routes/(root)/admin/refresh.tsx:228
+#: src/routes/(root)/admin/refresh.tsx:402
 msgid "Post by {0}"
 msgstr "{0} 的內容"
 
@@ -4626,7 +4650,7 @@ msgstr "引用"
 msgid "Quoting is not available for this post"
 msgstr "無法引用此內容。"
 
-#: src/routes/(root)/admin/refresh.tsx:176
+#: src/routes/(root)/admin/refresh.tsx:345
 msgid "Re-fetch a remote actor or post from its origin server and overwrite the cached copy. Enter a fediverse handle, profile URL, or ActivityPub IRI."
 msgstr "從來源伺服器重新取得遠端帳號或內容，並覆寫快取的副本。請輸入聯邦宇宙使用者名稱、個人檔案 URL 或 ActivityPub IRI。"
 
@@ -4749,28 +4773,28 @@ msgid "Referrers"
 msgstr "瀏覽來源"
 
 #: src/components/AdminTabs.tsx:61
-#: src/routes/(root)/admin/refresh.tsx:200
+#: src/routes/(root)/admin/refresh.tsx:374
 msgid "Refresh"
 msgstr "重新整理"
 
-#: src/routes/(root)/admin/refresh.tsx:174
+#: src/routes/(root)/admin/refresh.tsx:343
 msgid "Refresh a remote actor or post"
 msgstr "重新整理遠端帳號或內容"
 
-#: src/components/RefreshFromOriginItem.tsx:105
+#: src/components/RefreshFromOriginItem.tsx:110
 msgid "Refresh from origin"
 msgstr "從來源重新整理"
 
-#: src/routes/(root)/admin/refresh.tsx:170
+#: src/routes/(root)/admin/refresh.tsx:339
 msgid "Refresh remote object"
 msgstr "重新整理遠端物件"
 
-#: src/components/RefreshFromOriginItem.tsx:65
-#: src/routes/(root)/admin/refresh.tsx:124
+#: src/components/RefreshFromOriginItem.tsx:70
+#: src/routes/(root)/admin/refresh.tsx:290
 msgid "Refreshed from origin."
 msgstr "已從來源重新整理。"
 
-#: src/routes/(root)/admin/refresh.tsx:200
+#: src/routes/(root)/admin/refresh.tsx:374
 msgid "Refreshing…"
 msgstr "重新整理中…"
 
@@ -5188,8 +5212,8 @@ msgstr "儲存中…"
 
 #: src/components/admin/AdminAccountsTable.tsx:280
 #: src/components/AppSidebar.tsx:449
-#: src/components/SearchForm.tsx:65
-#: src/components/SearchForm.tsx:80
+#: src/components/SearchForm.tsx:67
+#: src/components/SearchForm.tsx:84
 #: src/routes/(root)/admin/moderation/index.tsx:193
 msgid "Search"
 msgstr "搜尋"
@@ -5214,7 +5238,7 @@ msgstr "按名稱或使用者名稱搜尋…"
 msgid "Search engines"
 msgstr "搜尋引擎"
 
-#: src/components/SearchForm.tsx:64
+#: src/components/SearchForm.tsx:66
 msgid "Search posts…"
 msgstr "搜尋內容…"
 
@@ -5223,7 +5247,11 @@ msgstr "搜尋內容…"
 msgid "Search results for {0}"
 msgstr "{0}的搜尋結果"
 
-#: src/components/SearchForm.tsx:82
+#: src/routes/(root)/admin/refresh.tsx:201
+msgid "Searching accounts…"
+msgstr "正在搜尋帳戶…"
+
+#: src/components/SearchForm.tsx:86
 msgid "Searching…"
 msgstr "搜尋中…"
 
@@ -7058,7 +7086,7 @@ msgstr "您必須登入才能發布文章"
 msgid "You must be signed in to save a draft"
 msgstr "您必須登入才能儲存草稿"
 
-#: src/components/RefreshFromOriginItem.tsx:73
+#: src/components/RefreshFromOriginItem.tsx:78
 msgid "You must be signed in."
 msgstr "請先登入。"
 
