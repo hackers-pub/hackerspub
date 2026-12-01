@@ -741,7 +741,7 @@ test("poll refresh preserves votes on incomplete options and fetches tallies uns
     const ends = new Date("2027-01-01T00:00:00Z");
     await tx
       .insert(pollTable)
-      .values({ postId: post.id, multiple: true, ends });
+      .values({ postId: post.id, multiple: true, ends, votersCount: 12 });
     const choices = ["First option", "Second option"];
     await tx
       .insert(pollOptionTable)
@@ -819,11 +819,19 @@ test("poll refresh preserves votes on incomplete options and fetches tallies uns
     await refresh();
     option = new vocab.Note({ id: linkedOption });
     await refresh();
+    for (const name of ["", "  ", choices[0]]) {
+      option = new vocab.Note({ id: linkedOption, name });
+      await refresh();
+    }
     option = new vocab.Note({
       id: new URL("https://other.example/posts/option"),
       name: choices[1],
     });
     await refresh();
+    const cachedPoll = await tx.query.pollTable.findFirst({
+      where: { postId: post.id },
+    });
+    assert.equal(cachedPoll?.votersCount, 12);
     option = new vocab.Note({
       id: linkedOption,
       name: choices[1],
@@ -832,7 +840,7 @@ test("poll refresh preserves votes on incomplete options and fetches tallies uns
     await refresh();
     assert.deepEqual(
       signed,
-      Array.from({ length: 4 }, () => linkedOption.href),
+      Array.from({ length: 7 }, () => linkedOption.href),
     );
     assert.deepEqual(unsigned, [tally.href]);
     const options = await tx.query.pollOptionTable.findMany({

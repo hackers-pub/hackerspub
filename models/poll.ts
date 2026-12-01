@@ -187,17 +187,22 @@ export async function persistPoll(
     if (options == null) throw error;
     return undefined;
   }
-  if (options != null && pollOptions.some((option) => option.name == null)) {
-    return undefined;
-  }
   const seenOptionTitles = new Set<string>();
-  pollOptions = pollOptions.filter((option) => {
+  const distinctOptions = pollOptions.filter((option) => {
     const title = option.name?.toString();
     if (title == null) return true;
     if (seenOptionTitles.has(title)) return false;
     seenOptionTitles.add(title);
     return true;
   });
+  if (
+    options != null &&
+    (distinctOptions.length !== pollOptions.length ||
+      distinctOptions.some((option) => !option.name?.toString().trim()))
+  ) {
+    return undefined;
+  }
+  pollOptions = distinctOptions;
   if (pollOptions.length < 1) return undefined;
   const ends = toDate(endTime);
   if (ends == null) return undefined;
