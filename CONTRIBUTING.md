@@ -76,8 +76,9 @@ To build the project, you need to have the following tools installed:
  -  [Google Generative AI] API key (optional; for summarizing and translating
     posts and generating alt text)
 
-Project tools and dependencies are managed by mise.  From the repository root,
-run:
+Project tools and dependencies are managed by mise.  Use
+[mise 2026.4.12] or later to install Watchwoman for Relay watch mode.  From
+the repository root, run:
 
 ~~~~ sh
 mise install
@@ -91,6 +92,7 @@ dependencies, and writes the pre-commit hook.
 [Maileroo]: https://maileroo.com/
 [Anthropic]: https://console.anthropic.com/
 [Google Generative AI]: https://aistudio.google.com/apikey
+[mise 2026.4.12]: https://github.com/jdx/mise/releases/tag/v2026.4.12
 
 
 Creating a database
@@ -311,7 +313,9 @@ API_URL=http://localhost:8080/graphql mise run dev:web-next
 
 The direct frontend is available at http://localhost:3000/.  It does not
 provide the unified ActivityPub routing that the Compose gateway provides.
-If watchman is unavailable, set `NO_WATCHMAN=1` and run
+On Linux (x86-64 and ARM64) and Apple Silicon Macs, `mise install` provides
+Watchwoman's `watchman` command so Relay can regenerate artifacts when GraphQL
+documents change. If `watchman` is unavailable, set `NO_WATCHMAN=1` and run
 `mise run next:codegen` whenever GraphQL documents change.
 
 For API-only development, `mise run dev:graphql` also accepts a file-backed

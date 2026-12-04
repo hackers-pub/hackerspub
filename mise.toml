@@ -10,6 +10,10 @@ pnpm = "10.12.4"
 ] }
 "github:joho/godotenv" = "latest"
 
+[tools."github:radiosilence/watchwoman"]
+version = "0.8.4"
+os = ["linux/x64", "linux/arm64", "macos/arm64"]
+
 [tools."github:dahlia/hongdown"]
 version = "0.5.1"
 
