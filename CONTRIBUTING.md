@@ -311,7 +311,9 @@ API_URL=http://localhost:8080/graphql mise run dev:web-next
 
 The direct frontend is available at http://localhost:3000/.  It does not
 provide the unified ActivityPub routing that the Compose gateway provides.
-If watchman is unavailable, set `NO_WATCHMAN=1` and run
+On Linux (x86-64 and ARM64) and Apple Silicon Macs, `mise install` provides
+Watchwoman's `watchman` command so Relay can regenerate artifacts when GraphQL
+documents change. If `watchman` is unavailable, set `NO_WATCHMAN=1` and run
 `mise run next:codegen` whenever GraphQL documents change.
 
 For API-only development, `mise run dev:graphql` also accepts a file-backed
