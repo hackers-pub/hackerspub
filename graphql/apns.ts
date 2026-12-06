@@ -3,7 +3,7 @@ import {
   normalizeApnsDeviceToken,
   unregisterApnsDeviceToken,
 } from "@hackerspub/models/apns";
-import { registerPushNotificationTarget } from "@hackerspub/models/push";
+import { registerPushNotificationTargetForSession } from "@hackerspub/models/push-session";
 import { builder } from "./builder.ts";
 import { InvalidInputError } from "./error.ts";
 import { NotAuthenticatedError } from "./session.ts";
@@ -75,16 +75,17 @@ builder.relayMutationField(
       if (session == null) throw new NotAuthenticatedError();
       const normalized = normalizeApnsDeviceToken(args.input.deviceToken);
       if (normalized == null) throw new InvalidInputError("deviceToken");
-      const result = await registerPushNotificationTarget(
+      const result = await registerPushNotificationTargetForSession(
         ctx.db,
-        session.accountId,
+        ctx.kv,
+        session,
         { service: "apns", token: normalized, apnsEnvironment: "production" },
-        { sessionId: session.id },
       );
-      if (result == null) {
+      if (result.status === "session_ended") throw new NotAuthenticatedError();
+      if (result.status === "invalid") {
         throw new RegisterApnsDeviceTokenFailedError();
       }
-      return result;
+      return result.target;
     },
   },
   {
@@ -133,7 +134,9 @@ builder.relayMutationField(
   {
     description:
       "Deprecated APNS-only unregister mutation kept for existing iOS " +
-      "clients. New clients should call `unregisterPushNotificationTarget`.",
+      "clients. New clients should call `unregisterPushNotificationTarget`. " +
+      "The token is only removed when it was registered by the calling " +
+      "session (or predates session binding).",
     deprecationReason: UNREGISTER_DEPRECATION_REASON,
     errors: {
       types: [NotAuthenticatedError, InvalidInputError],
@@ -147,6 +150,7 @@ builder.relayMutationField(
         ctx.db,
         session.accountId,
         normalized,
+        session.id,
       );
       return {
         deviceToken: normalized,
@@ -168,7 +172,8 @@ builder.relayMutationField(
       unregistered: t.boolean({
         description:
           "`true` when an owned APNS token was deleted. `false` when the " +
-          "token did not exist or belonged to another account.",
+          "token did not exist, belonged to another account, or was " +
+          "registered by a different session.",
         resolve(result) {
           return result.unregistered;
         },

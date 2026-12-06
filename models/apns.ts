@@ -1,13 +1,15 @@
+import { Buffer } from "node:buffer";
 import process from "node:process";
 import timers from "node:timers";
 import { getLogger } from "@logtape/logtape";
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, or } from "drizzle-orm";
 import {
   ApnsClient,
   ApnsError,
   Errors,
   Host,
   Notification,
+  type NotificationOptions,
   Priority,
   PushType,
 } from "apns2";
@@ -16,13 +18,14 @@ import { countUnreadNotifications } from "./notification.ts";
 import { type ApnsEnvironment, pushNotificationTargetTable } from "./schema.ts";
 import {
   buildPushNotificationPayload,
+  type PushNotificationPayload,
   type PushNotificationPayloadOptions,
 } from "./push-notification.ts";
 import {
-  deleteStalePushNotificationTargets,
   MAX_PUSH_NOTIFICATION_TARGETS_PER_SERVICE,
   pushTargetHasToken,
   registerPushNotificationTarget,
+  type RegisterPushNotificationTargetOptions,
   unregisterPushNotificationTarget,
 } from "./push.ts";
 import type { Uuid } from "./uuid.ts";
@@ -44,6 +47,16 @@ const configurationErrorReasons = new Set<string>([
 ]);
 export const MAX_APNS_DEVICE_TOKENS_PER_ACCOUNT =
   MAX_PUSH_NOTIFICATION_TARGETS_PER_SERVICE;
+/** APNs rejects alert payloads larger than 4 KiB. */
+export const MAX_APNS_PAYLOAD_BYTES = 4096;
+/**
+ * Longest routing value (actor handle, custom emoji name) copied into the
+ * payload.  Longer values are omitted; the app then falls back to opening the
+ * notifications tab.
+ */
+const MAX_APNS_ROUTING_VALUE_BYTES = 256;
+/** Optional routing keys, in the order they are dropped to fit the payload. */
+const OPTIONAL_APNS_ROUTING_KEYS = ["actorHandle", "postNodeId", "actorId"];
 export { normalizeApnsDeviceToken } from "./push.ts";
 
 interface ApnsConfig {
@@ -155,22 +168,33 @@ export async function registerApnsDeviceToken(
   db: Database,
   accountId: Uuid,
   deviceToken: string,
+  options: RegisterPushNotificationTargetOptions = {},
 ): ReturnType<typeof registerPushNotificationTarget> {
-  return registerPushNotificationTarget(db, accountId, {
-    service: "apns",
-    token: deviceToken,
-  });
+  return registerPushNotificationTarget(
+    db,
+    accountId,
+    { service: "apns", token: deviceToken },
+    options,
+  );
 }
 
+/**
+ * Removes an APNs token owned by `accountId` that is bound to `sessionId` or
+ * to no session (a legacy registration).  A token re-registered by another
+ * session is kept.
+ */
 export async function unregisterApnsDeviceToken(
   db: Database,
   accountId: Uuid,
   deviceToken: string,
+  sessionId: Uuid,
 ): Promise<boolean> {
-  return unregisterPushNotificationTarget(db, accountId, {
-    service: "apns",
-    token: deviceToken,
-  });
+  return unregisterPushNotificationTarget(
+    db,
+    accountId,
+    { service: "apns", token: deviceToken },
+    { sessionId },
+  );
 }
 
 function getErrorName(error: unknown): string {
@@ -182,12 +206,137 @@ function getDeviceTokenSuffix(deviceToken: string): string {
   return deviceToken.length <= 8 ? "[redacted]" : deviceToken.slice(-8);
 }
 
+function utf8Length(value: string): number {
+  return Buffer.byteLength(value, "utf8");
+}
+
+/** Size of the JSON body apns2 sends for `options` (the token is a header). */
+function getApnsPayloadBytes(options: NotificationOptions): number {
+  return utf8Length(
+    JSON.stringify(new Notification("", options).buildApnsOptions()),
+  );
+}
+
+/**
+ * Builds apns2 notification options that serialize to at most
+ * {@link MAX_APNS_PAYLOAD_BYTES}.  Oversized routing values are omitted first;
+ * if the payload is still too large, the post preview line is dropped, then
+ * the optional routing keys, and finally the alert body is truncated.  Returns
+ * `null` if even that does not fit.
+ */
+export function buildApnsNotificationOptions(
+  {
+    title,
+    body,
+    data,
+  }: Pick<PushNotificationPayload, "title" | "body" | "data">,
+  badge: number,
+  options: Pick<
+    ApnsNotificationOptions,
+    "notificationId" | "type" | "postId" | "emoji"
+  >,
+): NotificationOptions | null {
+  const emojiName =
+    typeof options.emoji === "string"
+      ? options.emoji
+      : (options.emoji?.name ?? null);
+  const emoji =
+    emojiName != null && utf8Length(emojiName) <= MAX_APNS_ROUTING_VALUE_BYTES
+      ? emojiName
+      : null;
+  const payloadData: Record<string, unknown> = { v: 1, ...data, emoji };
+  if (
+    data.actorHandle != null &&
+    utf8Length(data.actorHandle) > MAX_APNS_ROUTING_VALUE_BYTES
+  ) {
+    delete payloadData.actorHandle;
+  }
+  const alert = { title, body };
+  const notificationOptions = {
+    alert,
+    badge,
+    sound: "default",
+    threadId: options.postId ?? options.type,
+    collapseId: options.notificationId,
+    expiration: new Date(Date.now() + 24 * 60 * 60 * 1000),
+    priority: Priority.immediate,
+    type: PushType.alert,
+    data: payloadData,
+  } satisfies NotificationOptions;
+  const fits = () =>
+    getApnsPayloadBytes(notificationOptions) <= MAX_APNS_PAYLOAD_BYTES;
+  if (fits()) return notificationOptions;
+
+  // The body is `<generic>\n<preview>` when a preview exists; the preview is
+  // whitespace-normalized, so it never contains a line break itself.
+  const previewStart = alert.body.lastIndexOf("\n");
+  if (previewStart >= 0) {
+    alert.body = alert.body.slice(0, previewStart);
+    if (fits()) return notificationOptions;
+  }
+  for (const key of OPTIONAL_APNS_ROUTING_KEYS) {
+    if (!(key in payloadData)) continue;
+    delete payloadData[key];
+    if (fits()) return notificationOptions;
+  }
+
+  const characters = Array.from(alert.body);
+  while (characters.length > 0) {
+    const excess =
+      getApnsPayloadBytes(notificationOptions) - MAX_APNS_PAYLOAD_BYTES;
+    if (excess <= 0) return notificationOptions;
+    // Remove at least `excess` serialized bytes plus room for the ellipsis;
+    // JSON escaping can make a character several bytes longer on the wire.
+    let removed = 0;
+    while (characters.length > 0 && removed < excess + 3) {
+      removed += utf8Length(JSON.stringify(characters.pop()!)) - 2;
+    }
+    alert.body = characters.length > 0 ? `${characters.join("")}...` : "";
+  }
+  return fits() ? notificationOptions : null;
+}
+
+interface StaleApnsTokens {
+  readonly environment: ApnsEnvironment;
+  readonly tokens: readonly string[];
+}
+
+/**
+ * Deletes APNs targets that APNs reported as stale for `environment`.  Only
+ * rows still registered for that environment are removed, so a token whose
+ * client re-registered it for the other environment while the send was in
+ * flight is kept.  Rows without an environment are treated as production.
+ */
+async function deleteStaleApnsTargets(
+  db: Database,
+  accountId: Uuid,
+  { environment, tokens }: StaleApnsTokens,
+): Promise<void> {
+  if (tokens.length < 1) return;
+  await db
+    .delete(pushNotificationTargetTable)
+    .where(
+      and(
+        eq(pushNotificationTargetTable.accountId, accountId),
+        eq(pushNotificationTargetTable.service, "apns"),
+        inArray(pushNotificationTargetTable.token, [...tokens]),
+        environment === "production"
+          ? or(
+              eq(pushNotificationTargetTable.apnsEnvironment, "production"),
+              isNull(pushNotificationTargetTable.apnsEnvironment),
+            )
+          : eq(pushNotificationTargetTable.apnsEnvironment, environment),
+      ),
+    );
+}
+
 async function sendApnsBatch(
   client: ApnsClient,
   environment: ApnsEnvironment,
   accountId: Uuid,
   notifications: Notification[],
-): Promise<string[]> {
+): Promise<StaleApnsTokens> {
+  const noStaleTokens = { environment, tokens: [] };
   let cancelTimer: (() => void) | undefined;
   try {
     const results = await Promise.race([
@@ -202,7 +351,7 @@ async function sendApnsBatch(
         "APNS send timed out for account {accountId} in {environment} ({tokenCount} devices)",
         { accountId, environment, tokenCount: notifications.length },
       );
-      return [];
+      return noStaleTokens;
     }
     const staleTokens: string[] = [];
     for (const result of results) {
@@ -243,7 +392,7 @@ async function sendApnsBatch(
       );
       if (staleErrorReasons.has(reason)) staleTokens.push(deviceToken);
     }
-    return staleTokens;
+    return { environment, tokens: staleTokens };
   } catch (error) {
     logger.warn(
       "APNS batch failed for account {accountId} in {environment}: {errorName}",
@@ -253,7 +402,7 @@ async function sendApnsBatch(
         errorName: getErrorName(error),
       }),
     );
-    return [];
+    return noStaleTokens;
   } finally {
     cancelTimer?.();
   }
@@ -275,6 +424,9 @@ export async function sendApnsNotification(
           and(
             eq(pushNotificationTargetTable.accountId, options.accountId),
             eq(pushNotificationTargetTable.service, "apns"),
+            // Legacy targets registered before session binding are not
+            // delivered to until the app registers them again while signed in.
+            isNotNull(pushNotificationTargetTable.sessionId),
           ),
         )
     ).filter(pushTargetHasToken);
@@ -297,25 +449,27 @@ export async function sendApnsNotification(
     }
     if (batches.size < 1) return;
 
-    const [{ title, body, data }, badge] = await Promise.all([
+    const [payload, badge] = await Promise.all([
       buildPushNotificationPayload(db, options),
       countUnreadNotifications(db, options.accountId),
     ]);
-    const emoji =
-      typeof options.emoji === "string"
-        ? options.emoji
-        : (options.emoji?.name ?? null);
-    const notificationOptions = {
-      alert: { title, body },
+    const notificationOptions = buildApnsNotificationOptions(
+      payload,
       badge,
-      sound: "default",
-      threadId: options.postId ?? options.type,
-      collapseId: options.notificationId,
-      expiration: new Date(Date.now() + 24 * 60 * 60 * 1000),
-      priority: Priority.immediate,
-      type: PushType.alert,
-      data: { v: 1, ...data, emoji },
-    };
+      options,
+    );
+    if (notificationOptions == null) {
+      logger.error(
+        "APNS payload for notification {notificationId} of account {accountId} " +
+          "exceeds {maxBytes} bytes; not sending it.",
+        {
+          notificationId: options.notificationId,
+          accountId: options.accountId,
+          maxBytes: MAX_APNS_PAYLOAD_BYTES,
+        },
+      );
+      return;
+    }
     const staleTokens = await Promise.all(
       Array.from(batches, ([environment, batch]) =>
         sendApnsBatch(
@@ -328,12 +482,9 @@ export async function sendApnsNotification(
         ),
       ),
     );
-    await deleteStalePushNotificationTargets(
-      db,
-      options.accountId,
-      "apns",
-      staleTokens.flat(),
-    );
+    for (const stale of staleTokens) {
+      await deleteStaleApnsTargets(db, options.accountId, stale);
+    }
   } catch (error) {
     logger.error(
       "Unexpected APNS error for account {accountId}: {errorName}",

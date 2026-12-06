@@ -5,13 +5,16 @@ import {
   deletePushNotificationTargetsForSession,
   registerPushNotificationTarget,
 } from "./push.ts";
-import { prunePushNotificationTargetsForEndedSessions } from "./push-session.ts";
+import {
+  prunePushNotificationTargetsForEndedSessions,
+  registerPushNotificationTargetForSession,
+} from "./push-session.ts";
 import {
   accountTable,
   actorTable,
   pushNotificationTargetTable,
 } from "./schema.ts";
-import { createSession } from "./session.ts";
+import { createSession, deleteSession } from "./session.ts";
 import { generateUuidV7, type Uuid } from "./uuid.ts";
 import {
   createTestKv,
@@ -30,6 +33,123 @@ const webSubscription = {
   auth: "AgICAgICAgICAgICAgICAg",
   expirationTime: null,
 };
+
+test("registerPushNotificationTargetForSession() returns the target while the session lives", async () => {
+  await withRollback(async (tx) => {
+    const { kv } = createTestKv();
+    const { account } = await insertAccountWithActor(tx, {
+      username: "pushsessionlive",
+      name: "Push Session Live",
+      email: "pushsessionlive@example.com",
+    });
+    const session = await createSession(kv, {
+      accountId: account.id,
+      authenticationMethod: "passkey",
+    });
+    const result = await registerPushNotificationTargetForSession(
+      tx,
+      kv,
+      session,
+      { service: "apns", token: apnsToken(1), apnsEnvironment: "sandbox" },
+    );
+    assert.equal(result.status, "registered");
+    assert.ok(result.status === "registered");
+    assert.equal(result.target.sessionId, session.id);
+    assert.equal(result.target.apnsEnvironment, "sandbox");
+    assert.deepEqual(
+      await registerPushNotificationTargetForSession(tx, kv, session, {
+        service: "apns",
+        token: "not-a-token",
+      }),
+      { status: "invalid" },
+    );
+  });
+});
+
+test("registerPushNotificationTargetForSession() removes the target when the session was revoked mid-request", async () => {
+  await withRollback(async (tx) => {
+    const { kv } = createTestKv();
+    const { account } = await insertAccountWithActor(tx, {
+      username: "pushsessionrace",
+      name: "Push Session Race",
+      email: "pushsessionrace@example.com",
+    });
+    const other = await insertAccountWithActor(tx, {
+      username: "pushsessionraceother",
+      name: "Push Session Race Other",
+      email: "pushsessionraceother@example.com",
+    });
+    const revoked = await createSession(kv, {
+      accountId: account.id,
+      authenticationMethod: "passkey",
+    });
+    // The request authenticated with `revoked`; revocation (session deletion
+    // followed by target deletion) then completes before the target write.
+    await deleteSession(kv, revoked.id);
+    await deletePushNotificationTargetsForSession(tx, revoked.id);
+    assert.deepEqual(
+      await registerPushNotificationTargetForSession(tx, kv, revoked, {
+        service: "apns",
+        token: apnsToken(1),
+      }),
+      { status: "session_ended" },
+    );
+
+    // Revocation deletes the session, and the target deletion is still
+    // pending when the target write commits and the session is checked again.
+    const midway = await createSession(kv, {
+      accountId: account.id,
+      authenticationMethod: "passkey",
+    });
+    const midwayKv = {
+      ...kv,
+      async get(key: string) {
+        if (key === `session/${midway.id}`) await deleteSession(kv, midway.id);
+        return await kv.get(key);
+      },
+    } as typeof kv;
+    assert.deepEqual(
+      await registerPushNotificationTargetForSession(tx, midwayKv, midway, {
+        service: "apns",
+        token: apnsToken(2),
+      }),
+      { status: "session_ended" },
+    );
+
+    // A session id now owned by another account does not keep the target.
+    const reassigned = await createSession(kv, {
+      accountId: other.account.id,
+      authenticationMethod: "passkey",
+    });
+    assert.deepEqual(
+      await registerPushNotificationTargetForSession(
+        tx,
+        kv,
+        { id: reassigned.id, accountId: account.id },
+        { service: "apns", token: apnsToken(3) },
+      ),
+      { status: "session_ended" },
+    );
+
+    const rows = await tx
+      .select({ token: pushNotificationTargetTable.token })
+      .from(pushNotificationTargetTable)
+      .where(eq(pushNotificationTargetTable.accountId, account.id));
+    assert.deepEqual(rows, []);
+
+    // Targets that are not bound to sessions are unaffected by the check.
+    const fcm = await registerPushNotificationTargetForSession(
+      tx,
+      kv,
+      revoked,
+      {
+        service: "fcm",
+        token: "fcm-session-race",
+      },
+    );
+    assert.equal(fcm.status, "registered");
+  });
+});
 
 test("registerPushNotificationTarget() stores the APNs session and environment", async () => {
   await withRollback(async (tx) => {

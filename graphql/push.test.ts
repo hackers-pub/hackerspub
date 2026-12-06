@@ -1,12 +1,15 @@
 import assert from "node:assert";
 import process from "node:process";
 import test from "node:test";
-import { registerPushNotificationTarget } from "@hackerspub/models/push";
+import {
+  deletePushNotificationTargetsForSession,
+  registerPushNotificationTarget,
+} from "@hackerspub/models/push";
 import {
   actorTable,
   pushNotificationTargetTable,
 } from "@hackerspub/models/schema";
-import { createSession } from "@hackerspub/models/session";
+import { createSession, deleteSession } from "@hackerspub/models/session";
 import { generateUuidV7, type Uuid } from "@hackerspub/models/uuid";
 import { clearWebPushEnvConfigCacheForTesting } from "@hackerspub/models/webpush";
 import { eq } from "drizzle-orm";
@@ -25,6 +28,22 @@ const validApnsToken = "0123456789abcdef".repeat(4);
 const validWebPushP256dh =
   "BAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE";
 const validWebPushAuth = "AgICAgICAgICAgICAgICAg";
+
+/**
+ * A user context whose session is stored in the key-value store, as APNs
+ * registration checks that the session still exists after the write.
+ */
+async function makeLiveSessionContext(
+  tx: Parameters<typeof makeUserContext>[0],
+  account: Parameters<typeof makeUserContext>[1],
+) {
+  const { kv } = createTestKv();
+  const session = await createSession(kv, {
+    accountId: account.id,
+    authenticationMethod: "passkey",
+  });
+  return makeUserContext(tx, account, { kv, session });
+}
 
 const vapidKeyQuery = parse(`
   query WebPushVapidPublicKey {
@@ -350,6 +369,7 @@ test("registerPushNotificationTarget and unregisterPushNotificationTarget round-
       name: "GraphQL Push APNS",
       email: "graphqlpushapns@example.com",
     });
+    const context = await makeLiveSessionContext(tx, account.account);
 
     const registerResult = await execute({
       schema,
@@ -360,7 +380,7 @@ test("registerPushNotificationTarget and unregisterPushNotificationTarget round-
           token: validApnsToken.toUpperCase(),
         },
       },
-      contextValue: makeUserContext(tx, account.account),
+      contextValue: context,
       onError: "NO_PROPAGATE",
     });
 
@@ -383,7 +403,7 @@ test("registerPushNotificationTarget and unregisterPushNotificationTarget round-
           token: validApnsToken,
         },
       },
-      contextValue: makeUserContext(tx, account.account),
+      contextValue: context,
       onError: "NO_PROPAGATE",
     });
 
@@ -517,12 +537,13 @@ test("legacy APNS mutation aliases round-trip device tokens", async () => {
       name: "GraphQL Push APNS Alias",
       email: "graphqlpushapnsalias@example.com",
     });
+    const context = await makeLiveSessionContext(tx, account.account);
 
     const registerResult = await execute({
       schema,
       document: registerApnsAliasMutation,
       variableValues: { deviceToken: `<${validApnsToken.toUpperCase()}>` },
-      contextValue: makeUserContext(tx, account.account),
+      contextValue: context,
       onError: "NO_PROPAGATE",
     });
 
@@ -538,7 +559,7 @@ test("legacy APNS mutation aliases round-trip device tokens", async () => {
       schema,
       document: unregisterApnsAliasMutation,
       variableValues: { deviceToken: validApnsToken },
-      contextValue: makeUserContext(tx, account.account),
+      contextValue: context,
       onError: "NO_PROPAGATE",
     });
 
@@ -632,7 +653,7 @@ test("registerPushNotificationTarget binds APNS targets to the session and envir
       name: "GraphQL Push Env",
       email: "graphqlpushenv@example.com",
     });
-    const context = makeUserContext(tx, account.account);
+    const context = await makeLiveSessionContext(tx, account.account);
     const sessionId = (await context.session)!.id;
 
     for (const [token, apnsEnvironment] of [
@@ -727,7 +748,7 @@ test("legacy registerApnsDeviceToken binds the token to the session", async () =
       name: "GraphQL Push Legacy Session",
       email: "graphqlpushlegacysession@example.com",
     });
-    const context = makeUserContext(tx, account.account);
+    const context = await makeLiveSessionContext(tx, account.account);
     const result = await execute({
       schema,
       document: registerApnsAliasMutation,
@@ -939,5 +960,112 @@ test("GraphQL authentication deletes APNS targets of invalidated sessions", asyn
       (await listTargets(tx, valid.account.id)).map((row) => row.token),
       [apnsToken(9)],
     );
+  });
+});
+
+test("APNS registration reports NotAuthenticatedError when the session is revoked mid-request", async () => {
+  await withRollback(async (tx) => {
+    const account = await insertAccountWithActor(tx, {
+      username: "graphqlpushrevokerace",
+      name: "GraphQL Push Revoke Race",
+      email: "graphqlpushrevokerace@example.com",
+    });
+    for (const [document, variableValues, field] of [
+      [
+        registerMutation,
+        { input: { service: "APNS", token: apnsToken(10) } },
+        "registerPushNotificationTarget",
+      ],
+      [
+        registerApnsAliasMutation,
+        { deviceToken: apnsToken(11) },
+        "registerApnsDeviceToken",
+      ],
+    ] as const) {
+      const context = await makeLiveSessionContext(tx, account.account);
+      const sessionId = (await context.session)!.id;
+      // The request has already authenticated; the session is then revoked
+      // (session deletion followed by target deletion) before the write.
+      await deleteSession(context.kv, sessionId);
+      await deletePushNotificationTargetsForSession(tx, sessionId);
+      const result = await execute({
+        schema,
+        document,
+        variableValues,
+        contextValue: context,
+        onError: "NO_PROPAGATE",
+      });
+      assert.equal(result.errors, undefined);
+      assert.deepEqual(toPlainJson(result.data), {
+        [field]: { __typename: "NotAuthenticatedError" },
+      });
+    }
+    assert.deepEqual(await listTargets(tx, account.account.id), []);
+  });
+});
+
+test("APNS unregistration keeps a token re-registered by a newer session", async () => {
+  await withRollback(async (tx) => {
+    const account = await insertAccountWithActor(tx, {
+      username: "graphqlpushrebind",
+      name: "GraphQL Push Rebind",
+      email: "graphqlpushrebind@example.com",
+    });
+    const older = await makeLiveSessionContext(tx, account.account);
+    const newer = await makeLiveSessionContext(tx, account.account);
+    const newerSessionId = (await newer.session)!.id;
+    for (const [document, variableValues, field] of [
+      [
+        unregisterMutation,
+        { input: { service: "APNS", token: apnsToken(12) } },
+        "unregisterPushNotificationTarget",
+      ],
+      [
+        unregisterApnsAliasMutation,
+        { deviceToken: apnsToken(12) },
+        "unregisterApnsDeviceToken",
+      ],
+    ] as const) {
+      for (const context of [older, newer]) {
+        await registerPushNotificationTarget(
+          tx,
+          account.account.id,
+          { service: "apns", token: apnsToken(12) },
+          { sessionId: (await context.session)!.id },
+        );
+      }
+      const stale = await execute({
+        schema,
+        document,
+        variableValues,
+        contextValue: older,
+        onError: "NO_PROPAGATE",
+      });
+      assert.equal(stale.errors, undefined);
+      assert.equal(
+        (toPlainJson(stale.data) as Record<string, { unregistered: boolean }>)[
+          field
+        ].unregistered,
+        false,
+      );
+      assert.deepEqual(
+        (await listTargets(tx, account.account.id)).map((row) => row.sessionId),
+        [newerSessionId],
+      );
+      const own = await execute({
+        schema,
+        document,
+        variableValues,
+        contextValue: newer,
+        onError: "NO_PROPAGATE",
+      });
+      assert.equal(
+        (toPlainJson(own.data) as Record<string, { unregistered: boolean }>)[
+          field
+        ].unregistered,
+        true,
+      );
+      assert.deepEqual(await listTargets(tx, account.account.id), []);
+    }
   });
 });

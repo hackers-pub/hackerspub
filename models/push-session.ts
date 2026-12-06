@@ -4,16 +4,70 @@ import type Keyv from "keyv";
 import type { Database } from "./db.ts";
 import { isActorBanned } from "./moderation.ts";
 import {
+  deletePushNotificationTargetsForSession,
+  registerPushNotificationTarget,
+  type RegisterPushNotificationTargetInput,
+} from "./push.ts";
+import {
   accountTable,
   actorTable,
+  type PushNotificationTarget,
   pushNotificationTargetTable,
 } from "./schema.ts";
-import { getSession, sessionMatchesAccount } from "./session.ts";
+import { getSession, type Session, sessionMatchesAccount } from "./session.ts";
 import type { Uuid } from "./uuid.ts";
 
 // Kept apart from push.ts: moderation.ts transitively imports the push
 // delivery modules, which read push.ts exports during module evaluation.
 const logger = getLogger(["hackerspub", "models", "push"]);
+
+export type SessionPushNotificationTargetRegistration =
+  | { readonly status: "registered"; readonly target: PushNotificationTarget }
+  /** The input could not be normalized into a target. */
+  | { readonly status: "invalid" }
+  /** The registering session ended while the request was in flight. */
+  | { readonly status: "session_ended" };
+
+/**
+ * Registers a push notification target on behalf of an authenticated login
+ * session.  APNs targets are bound to `session`, and once the write has
+ * committed the session is looked up again: if it was signed out, revoked,
+ * or invalidated after the request authenticated, the session's APNs targets
+ * are deleted and `session_ended` is returned.
+ *
+ * Session-ending code paths delete the session from the key-value store
+ * before deleting its APNs targets.  Either that target deletion runs after
+ * this write and removes the new target, or the session is already gone when
+ * it is looked up here and this function removes the target itself, so a
+ * target never outlives its session.
+ */
+export async function registerPushNotificationTargetForSession(
+  db: Database,
+  kv: Keyv,
+  session: Pick<Session, "id" | "accountId">,
+  input: RegisterPushNotificationTargetInput,
+): Promise<SessionPushNotificationTargetRegistration> {
+  const target = await registerPushNotificationTarget(
+    db,
+    session.accountId,
+    input,
+    { sessionId: session.id },
+  );
+  if (target == null) return { status: "invalid" };
+  // FCM and Web Push targets are not bound to sessions.
+  if (target.service !== "apns") return { status: "registered", target };
+  const current = await getSession(kv, session.id);
+  if (current != null && current.accountId === session.accountId) {
+    return { status: "registered", target };
+  }
+  const deleted = await deletePushNotificationTargetsForSession(db, session.id);
+  logger.info(
+    "Session {sessionId} of account {accountId} ended while registering an " +
+      "APNs push target; deleted {deleted} target(s).",
+    { sessionId: session.id, accountId: session.accountId, deleted },
+  );
+  return { status: "session_ended" };
+}
 
 export interface PruneSessionBoundPushTargetsOptions {
   /** Maximum number of targets examined per query.  Defaults to 500. */

@@ -4839,7 +4839,7 @@ type Mutation {
   ): UnpinPostResult!
 
   """
-  Deprecated APNS-only unregister mutation kept for existing iOS clients. New clients should call `unregisterPushNotificationTarget`.
+  Deprecated APNS-only unregister mutation kept for existing iOS clients. New clients should call `unregisterPushNotificationTarget`. The token is only removed when it was registered by the calling session (or predates session binding).
   """
   unregisterApnsDeviceToken(
     """
@@ -4859,7 +4859,7 @@ type Mutation {
   ): UnregisterFcmDeviceTokenResult! @deprecated(reason: "Use `unregisterPushNotificationTarget` with `service: FCM` instead.")
 
   """
-  Remove a push notification target owned by the authenticated viewer. `APNS` and `FCM` identify targets by `token`; `WEB_PUSH` identifies targets by `endpoint`.
+  Remove a push notification target owned by the authenticated viewer. `APNS` and `FCM` identify targets by `token`; `WEB_PUSH` identifies targets by `endpoint`. An `APNS` target is only removed when it was registered by the calling session (or predates session binding), so a delayed request from an older session cannot remove a token that a newer session has registered again.
   """
   unregisterPushNotificationTarget(
     """
@@ -9020,7 +9020,7 @@ type UnregisterApnsDeviceTokenPayload {
   deviceToken: String!
 
   """
-  `true` when an owned APNS token was deleted. `false` when the token did not exist or belonged to another account.
+  `true` when an owned APNS token was deleted. `false` when the token did not exist, belonged to another account, or was registered by a different session.
   """
   unregistered: Boolean!
 }
@@ -9061,7 +9061,7 @@ type UnregisterFcmDeviceTokenPayload {
 union UnregisterFcmDeviceTokenResult = InvalidInputError | NotAuthenticatedError | UnregisterFcmDeviceTokenPayload
 
 """
-Remove a push notification target owned by the authenticated viewer. `APNS` and `FCM` identify targets by `token`; `WEB_PUSH` identifies targets by `endpoint`.
+Remove a push notification target owned by the authenticated viewer. `APNS` and `FCM` identify targets by `token`; `WEB_PUSH` identifies targets by `endpoint`. An `APNS` target is only removed when it was registered by the calling session (or predates session binding), so a delayed request from an older session cannot remove a token that a newer session has registered again.
 """
 input UnregisterPushNotificationTargetInput {
   """
@@ -9100,7 +9100,7 @@ type UnregisterPushNotificationTargetPayload {
   token: String
 
   """
-  `true` when an owned target was deleted. `false` when the target did not exist or belonged to a different account.
+  `true` when an owned target was deleted. `false` when the target did not exist, belonged to a different account, or (for `APNS`) was registered by a different session.
   """
   unregistered: Boolean!
 }

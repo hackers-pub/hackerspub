@@ -1,4 +1,13 @@
-import { and, count, eq, inArray, isNotNull, sql } from "drizzle-orm";
+import {
+  and,
+  count,
+  eq,
+  inArray,
+  isNotNull,
+  isNull,
+  or,
+  sql,
+} from "drizzle-orm";
 import { isSSRFSafeURL } from "ssrfcheck";
 import type { Database } from "./db.ts";
 import {
@@ -48,6 +57,17 @@ export interface UnregisterPushNotificationTargetInput {
   service: PushNotificationService;
   token?: string | null;
   endpoint?: string | null;
+}
+
+export interface UnregisterPushNotificationTargetOptions {
+  /**
+   * Login session requesting the removal.  When given, an APNs target is only
+   * removed if it is bound to this session or to no session at all (a legacy
+   * registration), so a delayed request from an older session cannot remove
+   * a token that a newer session has since re-registered.  Ignored for FCM
+   * and Web Push targets, which are not bound to sessions.
+   */
+  sessionId?: Uuid | null;
 }
 
 export function normalizeApnsDeviceToken(deviceToken: string): string | null {
@@ -332,8 +352,9 @@ export async function unregisterPushNotificationTarget(
   db: Database,
   accountId: Uuid,
   input: UnregisterPushNotificationTargetInput,
+  options: UnregisterPushNotificationTargetOptions = {},
 ): Promise<boolean> {
-  const where = buildUnregisterTargetWhere(accountId, input);
+  const where = buildUnregisterTargetWhere(accountId, input, options);
   if (where == null) return false;
 
   const rows = await db
@@ -346,6 +367,7 @@ export async function unregisterPushNotificationTarget(
 function buildUnregisterTargetWhere(
   accountId: Uuid,
   input: UnregisterPushNotificationTargetInput,
+  options: UnregisterPushNotificationTargetOptions,
 ) {
   switch (input.service) {
     case "apns": {
@@ -356,6 +378,12 @@ function buildUnregisterTargetWhere(
         eq(pushNotificationTargetTable.accountId, accountId),
         eq(pushNotificationTargetTable.service, "apns"),
         eq(pushNotificationTargetTable.token, token),
+        options.sessionId == null
+          ? undefined
+          : or(
+              eq(pushNotificationTargetTable.sessionId, options.sessionId),
+              isNull(pushNotificationTargetTable.sessionId),
+            ),
       );
     }
     case "fcm": {

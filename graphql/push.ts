@@ -4,11 +4,11 @@ import {
   normalizeFcmDeviceToken,
   normalizeWebPushEndpoint,
   normalizeWebPushKey,
-  registerPushNotificationTarget,
   unregisterPushNotificationTarget,
   WEB_PUSH_AUTH_SECRET_BYTES,
   WEB_PUSH_P256DH_KEY_BYTES,
 } from "@hackerspub/models/push";
+import { registerPushNotificationTargetForSession } from "@hackerspub/models/push-session";
 import type {
   ApnsEnvironment as ApnsEnvironmentValue,
   PushNotificationPreviewPolicy as PreviewPolicy,
@@ -300,9 +300,10 @@ builder.relayMutationField(
         throw new InvalidInputError("token");
       }
 
-      const result = await registerPushNotificationTarget(
+      const result = await registerPushNotificationTargetForSession(
         ctx.db,
-        session.accountId,
+        ctx.kv,
+        session,
         {
           service,
           token: args.input.token,
@@ -320,12 +321,17 @@ builder.relayMutationField(
                 }
               : null,
         },
-        { sessionId: session.id },
       );
-      if (result == null) {
-        throw new InvalidInputError("service");
+      switch (result.status) {
+        case "registered":
+          return result.target;
+        case "invalid":
+          throw new InvalidInputError("service");
+        case "session_ended":
+          throw new NotAuthenticatedError();
+        default:
+          return assertNever(result);
       }
-      return result;
     },
   },
   {
@@ -381,7 +387,10 @@ builder.relayMutationField(
     description:
       "Remove a push notification target owned by the authenticated viewer. " +
       "`APNS` and `FCM` identify targets by `token`; `WEB_PUSH` identifies " +
-      "targets by `endpoint`.",
+      "targets by `endpoint`. An `APNS` target is only removed when it was " +
+      "registered by the calling session (or predates session binding), so a " +
+      "delayed request from an older session cannot remove a token that a " +
+      "newer session has registered again.",
     inputFields: (t) => ({
       service: t.field({
         type: PushNotificationService,
@@ -405,7 +414,10 @@ builder.relayMutationField(
     description:
       "Remove a push notification target owned by the authenticated viewer. " +
       "`APNS` and `FCM` identify targets by `token`; `WEB_PUSH` identifies " +
-      "targets by `endpoint`.",
+      "targets by `endpoint`. An `APNS` target is only removed when it was " +
+      "registered by the calling session (or predates session binding), so a " +
+      "delayed request from an older session cannot remove a token that a " +
+      "newer session has registered again.",
     errors: {
       types: [NotAuthenticatedError, InvalidInputError],
       union: {
@@ -446,6 +458,7 @@ builder.relayMutationField(
           token,
           endpoint,
         },
+        { sessionId: session.id },
       );
       return {
         service,
@@ -485,7 +498,8 @@ builder.relayMutationField(
       unregistered: t.boolean({
         description:
           "`true` when an owned target was deleted. `false` when the target " +
-          "did not exist or belonged to a different account.",
+          "did not exist, belonged to a different account, or (for `APNS`) " +
+          "was registered by a different session.",
         resolve(result) {
           return result.unregistered;
         },

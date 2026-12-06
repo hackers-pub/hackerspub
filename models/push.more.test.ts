@@ -7,6 +7,7 @@ import {
   unregisterPushNotificationTarget,
 } from "./push.ts";
 import { pushNotificationTargetTable } from "./schema.ts";
+import { generateUuidV7 } from "./uuid.ts";
 import { insertAccountWithActor, withRollback } from "../test/postgres.ts";
 
 function webSubscription(endpoint: string) {
@@ -184,5 +185,113 @@ test("unregisterPushNotificationTarget() only removes Web Push endpoints owned b
       .from(pushNotificationTargetTable)
       .where(eq(pushNotificationTargetTable.endpoint, endpoint));
     assert.deepEqual(stored, []);
+  });
+});
+
+test("unregisterPushNotificationTarget() keeps an APNs token rebound by a newer session", async () => {
+  await withRollback(async (tx) => {
+    const { account } = await insertAccountWithActor(tx, {
+      username: "pushapnsrebind",
+      name: "Push APNs Rebind",
+      email: "pushapnsrebind@example.com",
+    });
+    const olderSession = generateUuidV7();
+    const newerSession = generateUuidV7();
+    const rebound = "ab".repeat(32);
+    const own = "cd".repeat(32);
+    const legacy = "ef".repeat(32);
+    const sessionOf = async (token: string) =>
+      (
+        await tx
+          .select({ sessionId: pushNotificationTargetTable.sessionId })
+          .from(pushNotificationTargetTable)
+          .where(eq(pushNotificationTargetTable.token, token))
+      ).map((row) => row.sessionId);
+
+    await registerPushNotificationTarget(
+      tx,
+      account.id,
+      { service: "apns", token: rebound },
+      { sessionId: olderSession },
+    );
+    await registerPushNotificationTarget(
+      tx,
+      account.id,
+      { service: "apns", token: rebound, apnsEnvironment: "sandbox" },
+      { sessionId: newerSession },
+    );
+    await registerPushNotificationTarget(
+      tx,
+      account.id,
+      { service: "apns", token: own },
+      { sessionId: olderSession },
+    );
+    await registerPushNotificationTarget(tx, account.id, {
+      service: "apns",
+      token: legacy,
+    });
+
+    // A delayed unregister from the older session must not remove the token
+    // the newer session registered again.
+    assert.equal(
+      await unregisterPushNotificationTarget(
+        tx,
+        account.id,
+        { service: "apns", token: rebound },
+        { sessionId: olderSession },
+      ),
+      false,
+    );
+    assert.deepEqual(await sessionOf(rebound), [newerSession]);
+
+    // The older session can still remove its own and legacy unbound targets.
+    for (const token of [own, legacy]) {
+      assert.equal(
+        await unregisterPushNotificationTarget(
+          tx,
+          account.id,
+          { service: "apns", token },
+          { sessionId: olderSession },
+        ),
+        true,
+      );
+      assert.deepEqual(await sessionOf(token), []);
+    }
+
+    assert.equal(
+      await unregisterPushNotificationTarget(
+        tx,
+        account.id,
+        { service: "apns", token: rebound },
+        { sessionId: newerSession },
+      ),
+      true,
+    );
+    assert.deepEqual(await sessionOf(rebound), []);
+  });
+});
+
+test("unregisterPushNotificationTarget() ignores the session for FCM targets", async () => {
+  await withRollback(async (tx) => {
+    const { account } = await insertAccountWithActor(tx, {
+      username: "pushfcmsession",
+      name: "Push FCM Session",
+      email: "pushfcmsession@example.com",
+    });
+    await registerPushNotificationTarget(
+      tx,
+      account.id,
+      { service: "fcm", token: "fcm-session-token" },
+      { sessionId: generateUuidV7() },
+    );
+    assert.equal(
+      await unregisterPushNotificationTarget(
+        tx,
+        account.id,
+        { service: "fcm", token: "fcm-session-token" },
+        { sessionId: generateUuidV7() },
+      ),
+      true,
+    );
   });
 });

@@ -1400,6 +1400,14 @@ targets immediately.  Sessions that simply expire from Redis are caught by the
 daily `prune-session-bound-push-targets` worker job (`20 4 * * *` UTC).  FCM
 and Web Push targets are not bound to sessions.
 
+APNs registrations created before this change have no session and **stop
+receiving push notifications** after the deploy.  They are kept in the
+database, and each one starts receiving notifications again as soon as the
+iOS app registers its token while signed in, which binds it to that session.
+Unregistering an APNs token only removes it when it is unbound or was
+registered by the requesting session, so a delayed request from an older
+session cannot remove a token that a newer session registered again.
+
 Apply the `apns_session_environment` migration before starting code that
 reads or writes these columns.  It only adds a nullable enum column, a
 nullable session column, and an index, so the previous build keeps working

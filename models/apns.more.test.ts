@@ -4,9 +4,18 @@ import { generateKeyPairSync } from "node:crypto";
 import process from "node:process";
 import test, { type TestContext } from "node:test";
 import { configure, type LogRecord, reset } from "@logtape/logtape";
-import { ApnsClient, ApnsError, Errors, Host, type Notification } from "apns2";
+import {
+  ApnsClient,
+  ApnsError,
+  Errors,
+  Host,
+  Notification,
+  type NotificationOptions,
+} from "apns2";
 import { and, eq } from "drizzle-orm";
 import {
+  buildApnsNotificationOptions,
+  MAX_APNS_PAYLOAD_BYTES,
   MAX_APNS_DEVICE_TOKENS_PER_ACCOUNT,
   registerApnsDeviceToken,
   resetApnsStateForTesting,
@@ -18,6 +27,7 @@ import { registerPushNotificationTarget } from "./push.ts";
 import {
   accountTable,
   actorTable,
+  type CustomEmoji,
   notificationTable,
   postTable,
   pushNotificationTargetTable,
@@ -141,16 +151,19 @@ test("sendApnsNotification sends localized wire payloads with an unread badge an
     const legacy = tokenWithSuffix("111");
     const production = tokenWithSuffix("222");
     const sandbox = tokenWithSuffix("333");
-    await registerApnsDeviceToken(tx, account.id, legacy);
+    await registerApnsDeviceToken(tx, account.id, legacy, {
+      sessionId: generateUuidV7(),
+    });
     for (const [token, apnsEnvironment] of [
       [production, "production"],
       [sandbox, "sandbox"],
     ] as const) {
-      await registerPushNotificationTarget(tx, account.id, {
-        service: "apns",
-        token,
-        apnsEnvironment,
-      });
+      await registerPushNotificationTarget(
+        tx,
+        account.id,
+        { service: "apns", token, apnsEnvironment },
+        { sessionId: generateUuidV7() },
+      );
     }
 
     const ttlSeconds = 24 * 60 * 60;
@@ -358,6 +371,7 @@ test("sendApnsNotification only removes stale tokens and logs configuration fail
         accountId: account.id,
         service: "apns" as const,
         token,
+        sessionId: generateUuidV7(),
       })),
     );
     const options = {
@@ -429,7 +443,9 @@ test(
         email: "apnstimeout@example.com",
       });
       const token = tokenWithSuffix("999");
-      await registerApnsDeviceToken(tx, account.id, token);
+      await registerApnsDeviceToken(tx, account.id, token, {
+        sessionId: generateUuidV7(),
+      });
       const send = sendApnsNotification(tx, {
         accountId: account.id,
         notificationId: generateUuidV7(),
@@ -536,15 +552,25 @@ test("unregisterApnsDeviceToken() only removes tokens owned by the account", asy
       email: "apnsother@example.com",
     });
     const token = tokenWithSuffix("ab");
+    const sessionId = generateUuidV7();
 
-    await registerApnsDeviceToken(tx, owner.account.id, token);
+    await registerApnsDeviceToken(tx, owner.account.id, token, { sessionId });
 
     assert.equal(
-      await unregisterApnsDeviceToken(tx, other.account.id, token),
+      await unregisterApnsDeviceToken(tx, other.account.id, token, sessionId),
       false,
     );
     assert.equal(
-      await unregisterApnsDeviceToken(tx, owner.account.id, token),
+      await unregisterApnsDeviceToken(
+        tx,
+        owner.account.id,
+        token,
+        generateUuidV7(),
+      ),
+      false,
+    );
+    assert.equal(
+      await unregisterApnsDeviceToken(tx, owner.account.id, token, sessionId),
       true,
     );
 
@@ -554,4 +580,238 @@ test("unregisterApnsDeviceToken() only removes tokens owned by the account", asy
       .where(eq(pushNotificationTargetTable.token, token));
     assert.deepEqual(stored, []);
   });
+});
+
+test("sendApnsNotification skips APNs targets that are not bound to a session", async (t) => {
+  configureApns(t);
+  const sent: string[] = [];
+  const send = t.mock.method(
+    ApnsClient.prototype,
+    "sendMany",
+    (notifications: Notification[]) => {
+      sent.push(...notifications.map(({ deviceToken }) => deviceToken));
+      return Promise.resolve([]);
+    },
+  );
+  await withRollback(async (tx) => {
+    const { account } = await insertAccountWithActor(tx, {
+      username: "apnsunbound",
+      name: "APNS Unbound",
+      email: "apnsunbound@example.com",
+    });
+    const unbound = tokenWithSuffix("a1");
+    const bound = tokenWithSuffix("a2");
+    await registerApnsDeviceToken(tx, account.id, unbound);
+    const options = {
+      accountId: account.id,
+      notificationId: generateUuidV7(),
+      type: "follow",
+      actorId: null,
+    } as const;
+    await sendApnsNotification(tx, options);
+    assert.equal(send.mock.callCount(), 0);
+
+    await registerApnsDeviceToken(tx, account.id, bound, {
+      sessionId: generateUuidV7(),
+    });
+    await sendApnsNotification(tx, options);
+    assert.deepStrictEqual(sent, [bound]);
+  });
+});
+
+test("sendApnsNotification only prunes stale tokens still registered for the failing environment", async (t) => {
+  configureApns(t);
+  let duringSend: (() => Promise<void>) | undefined;
+  t.mock.method(
+    ApnsClient.prototype,
+    "sendMany",
+    async (notifications: Notification[]) => {
+      await duringSend?.();
+      return notifications.map((notification) =>
+        apnsError(notification, Errors.badDeviceToken),
+      );
+    },
+  );
+  await withRollback(async (tx) => {
+    const { account } = await insertAccountWithActor(tx, {
+      username: "apnsenvstale",
+      name: "APNS Env Stale",
+      email: "apnsenvstale@example.com",
+    });
+    const options = {
+      accountId: account.id,
+      notificationId: generateUuidV7(),
+      type: "follow",
+      actorId: null,
+    } as const;
+    const corrected = tokenWithSuffix("b1");
+    const sessionId = generateUuidV7();
+    await registerPushNotificationTarget(
+      tx,
+      account.id,
+      { service: "apns", token: corrected, apnsEnvironment: "production" },
+      { sessionId },
+    );
+    // The client corrects the registration to the sandbox environment while
+    // the production send that will fail with BadDeviceToken is in flight.
+    duringSend = async () => {
+      duringSend = undefined;
+      await registerPushNotificationTarget(
+        tx,
+        account.id,
+        { service: "apns", token: corrected, apnsEnvironment: "sandbox" },
+        { sessionId },
+      );
+    };
+    await sendApnsNotification(tx, options);
+    const kept = await tx
+      .select({ apnsEnvironment: pushNotificationTargetTable.apnsEnvironment })
+      .from(pushNotificationTargetTable)
+      .where(eq(pushNotificationTargetTable.token, corrected));
+    assert.deepStrictEqual(kept, [{ apnsEnvironment: "sandbox" }]);
+
+    // Matching environments (including rows without one, which are sent as
+    // production) are pruned.
+    await tx.insert(pushNotificationTargetTable).values({
+      id: generateUuidV7(),
+      accountId: account.id,
+      service: "apns",
+      token: tokenWithSuffix("b2"),
+      sessionId,
+      apnsEnvironment: null,
+    });
+    await registerPushNotificationTarget(
+      tx,
+      account.id,
+      { service: "apns", token: tokenWithSuffix("b3") },
+      { sessionId },
+    );
+    await sendApnsNotification(tx, options);
+    const remaining = await tx
+      .select({ token: pushNotificationTargetTable.token })
+      .from(pushNotificationTargetTable)
+      .where(eq(pushNotificationTargetTable.accountId, account.id));
+    assert.deepStrictEqual(remaining, []);
+  });
+});
+
+function apnsPayloadBytes(options: NotificationOptions): number {
+  return Buffer.byteLength(
+    JSON.stringify(new Notification("token", options).buildApnsOptions()),
+    "utf8",
+  );
+}
+
+function assertRequiredApnsKeys(
+  options: NotificationOptions,
+  expected: Record<string, unknown>,
+): Record<string, unknown> {
+  const payload = new Notification("token", options).buildApnsOptions();
+  assert.ok(apnsPayloadBytes(options) <= MAX_APNS_PAYLOAD_BYTES);
+  for (const [key, value] of Object.entries(expected)) {
+    assert.deepStrictEqual(payload[key], value, key);
+  }
+  return payload;
+}
+
+test("buildApnsNotificationOptions keeps payloads within the APNs size limit", () => {
+  const notificationId = generateUuidV7();
+  const actorId = generateUuidV7();
+  const postId = generateUuidV7();
+  const required = {
+    v: 1,
+    notificationId,
+    type: "react",
+    accountNodeId: encodeNodeId("Account", generateUuidV7()),
+  } as const;
+  const data = {
+    notificationId,
+    type: "react",
+    accountNodeId: required.accountNodeId,
+    actorId,
+    postId,
+    postNodeId: encodeNodeId("Note", postId),
+  } as const;
+  const options = { notificationId, type: "react", postId } as const;
+  const longHandle = `@${"h".repeat(300)}@remote.example`;
+  const longEmoji = `:${"e".repeat(300)}:`;
+
+  // An oversized handle is omitted; a handle at the limit is kept.
+  const boundaryHandle = "a".repeat(256);
+  const handled = assertRequiredApnsKeys(
+    buildApnsNotificationOptions(
+      { title: "t", body: "b", data: { ...data, actorHandle: longHandle } },
+      1,
+      { ...options, emoji: "👍" },
+    )!,
+    { ...required, actorId, postId, emoji: "👍" },
+  );
+  assert.ok(!("actorHandle" in handled));
+  assertRequiredApnsKeys(
+    buildApnsNotificationOptions(
+      { title: "t", body: "b", data: { ...data, actorHandle: boundaryHandle } },
+      1,
+      options,
+    )!,
+    { actorHandle: boundaryHandle },
+  );
+
+  // Oversized emoji names, plain or custom, become null.
+  for (const emoji of [
+    longEmoji,
+    { name: longEmoji } as Pick<CustomEmoji, "name"> as CustomEmoji,
+  ]) {
+    assertRequiredApnsKeys(
+      buildApnsNotificationOptions({ title: "t", body: "b", data }, 1, {
+        ...options,
+        emoji,
+      })!,
+      { ...required, emoji: null, actorId, postNodeId: data.postNodeId },
+    );
+  }
+
+  // A long preview is dropped before anything else.
+  const generic = "g".repeat(2000);
+  const previewed = assertRequiredApnsKeys(
+    buildApnsNotificationOptions(
+      {
+        title: "t",
+        body: `${generic}\n${"p".repeat(3000)}`,
+        data: { ...data, actorHandle: "@actor@remote.example" },
+      },
+      1,
+      options,
+    )!,
+    { ...required, actorHandle: "@actor@remote.example", actorId },
+  );
+  assert.equal(
+    (previewed.aps as { alert: { body: string } }).alert.body,
+    generic,
+  );
+
+  // Everything oversized: routing keys are dropped and the body truncated.
+  for (const genericBody of [
+    "😀".repeat(3000),
+    '"'.repeat(5000),
+    "\u0001".repeat(5000),
+  ]) {
+    const everything = assertRequiredApnsKeys(
+      buildApnsNotificationOptions(
+        {
+          title: "t",
+          body: `${genericBody}\n${"🦣".repeat(3000)}`,
+          data: { ...data, actorHandle: longHandle },
+        },
+        1,
+        { ...options, emoji: longEmoji },
+      )!,
+      { ...required, postId, emoji: null },
+    );
+    for (const key of ["actorHandle", "postNodeId", "actorId"]) {
+      assert.ok(!(key in everything), key);
+    }
+    const body = (everything.aps as { alert: { body: string } }).alert.body;
+    assert.ok(body.endsWith("..."));
+    assert.ok(body.length > 3);
+  }
 });
