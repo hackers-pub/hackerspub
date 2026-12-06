@@ -1,7 +1,7 @@
 Hackers' Pub Privacy Policy
 ===========================
 
-*Last updated: August 27, 2026*
+*Last updated: December 6, 2026*
 
 
 1\. Introduction
@@ -50,8 +50,37 @@ Each time you sign in, we record:
  -  **Browser or application name (user agent)**
  -  **Session creation timestamp**
 
-Sessions expire automatically after 24 hours. IP address information is not
-retained beyond that window.
+Sessions expire automatically after 24 hours. We keep the IP address in each
+sign-in session record only for that period.
+
+### Diagnostics and error reporting
+
+When diagnostic reporting is enabled in a release of the iOS app, the app sends
+error and crash reports to [Sentry], a third-party diagnostics service. The app
+also sends 10% of performance traces, which record how long app operations
+take. Diagnostic events can include device details and app details such as the
+Git commit used to build the app. The iOS app leaves Sentry's automatic
+collection of personally identifiable information disabled and does not attach
+your Hackers' Pub account to these events.
+
+The iOS app also sends a Session Replay for 10% of sessions in
+which an error occurs. A replay records what happened on the app screen,
+including interactions such as taps and swipes. The app uses Sentry's default
+masking for text and images. Session Replay is disabled when the iOS app runs
+on a Mac.
+
+The web app and our servers send error reports when Sentry is enabled for
+them. Our API, federation server, and background worker also send application
+logs and use a 100% sampling rate for performance traces. Web and server
+diagnostics can include IP addresses and request details. Web app reports can
+include the signed-in account ID and username. GraphQL diagnostics can include
+the GraphQL operation and, for signed-in requests, the account ID, username,
+and verified email address if the account has one. Server traces for AI
+features can include what we send to the model, such as article text, report
+reasons, and image links, as well as what the model returns, such as generated
+summaries.
+
+[Sentry]: https://sentry.io/
 
 ### Content You Post
 
@@ -129,6 +158,7 @@ are stored only in a combined group.
 We use the collected information to:
 
  -  Provide, operate, and improve Hackers' Pub
+ -  Investigate crashes, errors, and performance problems
  -  Federate your public content with other ActivityPub-compatible servers (the
     Fediverse)
  -  Send email and in-app notifications about interactions with your posts and
@@ -157,6 +187,13 @@ recipients, but they are transmitted to the servers those recipients are on.
 
 We do not sell, trade, or rent your personal information to third parties.
 
+### Diagnostic service provider
+
+Sentry processes the diagnostic data described in section 2 on our behalf so
+we can investigate crashes, errors, and performance problems. Sentry stores
+this data in the United States. We do not use Sentry for advertising or
+tracking.
+
 ### Third-Party Applications
 
 If you authorize third-party applications via OAuth, they receive access only to
@@ -167,15 +204,17 @@ passkeys or email address through this mechanism.
 5\. Data Retention
 ------------------
 
-| Data                              | Retained for                                               |
-| --------------------------------- | ---------------------------------------------------------- |
-| Sessions (IP address, user agent) | 24 hours (automatic expiry)                                |
-| Sign-in tokens                    | 12 hours (automatic expiry)                                |
-| Server logs                       | No more than 90 days                                       |
-| Account data and posts            | Until you delete them or your account                      |
-| Push notification targets         | Until you revoke push notifications or delete your account |
-| Article view token hashes         | Expire after 30 minutes; expired rows are deleted daily    |
-| Aggregated article analytics      | Until you delete the article or your account               |
+| Data                                           | Retained for                                               |
+| ---------------------------------------------- | ---------------------------------------------------------- |
+| Sessions (IP address, user agent)              | 24 hours (automatic expiry)                                |
+| Sign-in tokens                                 | 12 hours (automatic expiry)                                |
+| Logs on our servers                            | No more than 90 days                                       |
+| Sentry error and crash reports, Session Replay | 90 days                                                    |
+| Sentry performance traces and logs             | 30 days                                                    |
+| Account data and posts                         | Until you delete them or your account                      |
+| Push notification targets                      | Until you revoke push notifications or delete your account |
+| Article view token hashes                      | Expire after 30 minutes; expired rows are deleted daily    |
+| Aggregated article analytics                   | Until you delete the article or your account               |
 
 
 6\. Data Security
