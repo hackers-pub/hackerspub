@@ -2,7 +2,7 @@ import { Buffer } from "node:buffer";
 import process from "node:process";
 import timers from "node:timers";
 import { getLogger } from "@logtape/logtape";
-import { and, eq, inArray, isNotNull, isNull, or } from "drizzle-orm";
+import { and, eq, isNotNull, isNull, or } from "drizzle-orm";
 import {
   ApnsClient,
   ApnsError,
@@ -23,7 +23,6 @@ import {
 } from "./push-notification.ts";
 import {
   MAX_PUSH_NOTIFICATION_TARGETS_PER_SERVICE,
-  pushTargetHasToken,
   registerPushNotificationTarget,
   type RegisterPushNotificationTargetOptions,
   unregisterPushNotificationTarget,
@@ -34,10 +33,12 @@ const logger = getLogger(["hackerspub", "models", "apns"]);
 const APNS_REQUEST_TIMEOUT_MS = 5000;
 const staleErrorReasons = new Set<string>([
   Errors.badDeviceToken,
-  Errors.deviceTokenNotForTopic,
   Errors.unregistered,
 ]);
+// DeviceTokenNotForTopic is reported for every token when APNS_DEFAULT_TOPIC
+// is wrong, so it is treated as a configuration error rather than stale.
 const configurationErrorReasons = new Set<string>([
+  Errors.deviceTokenNotForTopic,
   Errors.invalidProviderToken,
   Errors.topicDisallowed,
   Errors.badTopic,
@@ -296,30 +297,45 @@ export function buildApnsNotificationOptions(
   return fits() ? notificationOptions : null;
 }
 
-interface StaleApnsTokens {
+/** An APNs target as observed when a notification was sent to it. */
+interface ApnsSendTarget {
+  readonly token: string;
+  readonly sessionId: Uuid;
+}
+
+interface StaleApnsTargets {
   readonly environment: ApnsEnvironment;
-  readonly tokens: readonly string[];
+  readonly targets: readonly ApnsSendTarget[];
 }
 
 /**
  * Deletes APNs targets that APNs reported as stale for `environment`.  Only
- * rows still registered for that environment are removed, so a token whose
- * client re-registered it for the other environment while the send was in
- * flight is kept.  Rows without an environment are treated as production.
+ * rows still matching the registration the notification was sent to (same
+ * token, environment, and session) are removed, so a token that was
+ * re-registered for the other environment or by another session while the
+ * send was in flight is kept.  Rows without an environment are treated as
+ * production.
  */
 async function deleteStaleApnsTargets(
   db: Database,
   accountId: Uuid,
-  { environment, tokens }: StaleApnsTokens,
+  { environment, targets }: StaleApnsTargets,
 ): Promise<void> {
-  if (tokens.length < 1) return;
+  if (targets.length < 1) return;
   await db
     .delete(pushNotificationTargetTable)
     .where(
       and(
         eq(pushNotificationTargetTable.accountId, accountId),
         eq(pushNotificationTargetTable.service, "apns"),
-        inArray(pushNotificationTargetTable.token, [...tokens]),
+        or(
+          ...targets.map(({ token, sessionId }) =>
+            and(
+              eq(pushNotificationTargetTable.token, token),
+              eq(pushNotificationTargetTable.sessionId, sessionId),
+            ),
+          ),
+        ),
         environment === "production"
           ? or(
               eq(pushNotificationTargetTable.apnsEnvironment, "production"),
@@ -334,9 +350,16 @@ async function sendApnsBatch(
   client: ApnsClient,
   environment: ApnsEnvironment,
   accountId: Uuid,
-  notifications: Notification[],
-): Promise<StaleApnsTokens> {
-  const noStaleTokens = { environment, tokens: [] };
+  targets: readonly ApnsSendTarget[],
+  notificationOptions: NotificationOptions,
+): Promise<StaleApnsTargets> {
+  const noStaleTargets = { environment, targets: [] };
+  const sessionIds = new Map(
+    targets.map(({ token, sessionId }) => [token, sessionId] as const),
+  );
+  const notifications = targets.map(
+    ({ token }) => new Notification(token, notificationOptions),
+  );
   let cancelTimer: (() => void) | undefined;
   try {
     const results = await Promise.race([
@@ -351,9 +374,9 @@ async function sendApnsBatch(
         "APNS send timed out for account {accountId} in {environment} ({tokenCount} devices)",
         { accountId, environment, tokenCount: notifications.length },
       );
-      return noStaleTokens;
+      return noStaleTargets;
     }
-    const staleTokens: string[] = [];
+    const staleTargets: ApnsSendTarget[] = [];
     for (const result of results) {
       if (!("error" in result)) continue;
       const { error } = result;
@@ -390,9 +413,12 @@ async function sendApnsBatch(
           reason,
         }),
       );
-      if (staleErrorReasons.has(reason)) staleTokens.push(deviceToken);
+      const sessionId = sessionIds.get(deviceToken);
+      if (staleErrorReasons.has(reason) && sessionId != null) {
+        staleTargets.push({ token: deviceToken, sessionId });
+      }
     }
-    return { environment, tokens: staleTokens };
+    return { environment, targets: staleTargets };
   } catch (error) {
     logger.warn(
       "APNS batch failed for account {accountId} in {environment}: {errorName}",
@@ -402,10 +428,33 @@ async function sendApnsBatch(
         errorName: getErrorName(error),
       }),
     );
-    return noStaleTokens;
+    return noStaleTargets;
   } finally {
     cancelTimer?.();
   }
+}
+
+/**
+ * Selects the APNs targets of `accountId` that may receive notifications.
+ * Legacy targets registered before session binding are skipped until the app
+ * registers them again while signed in.
+ */
+function selectSessionBoundApnsTargets(db: Database, accountId: Uuid) {
+  return db
+    .select({
+      token: pushNotificationTargetTable.token,
+      sessionId: pushNotificationTargetTable.sessionId,
+      apnsEnvironment: pushNotificationTargetTable.apnsEnvironment,
+    })
+    .from(pushNotificationTargetTable)
+    .where(
+      and(
+        eq(pushNotificationTargetTable.accountId, accountId),
+        eq(pushNotificationTargetTable.service, "apns"),
+        isNotNull(pushNotificationTargetTable.token),
+        isNotNull(pushNotificationTargetTable.sessionId),
+      ),
+    );
 }
 
 export async function sendApnsNotification(
@@ -413,41 +462,12 @@ export async function sendApnsNotification(
   options: ApnsNotificationOptions,
 ): Promise<void> {
   try {
-    const tokens = (
-      await db
-        .select({
-          token: pushNotificationTargetTable.token,
-          apnsEnvironment: pushNotificationTargetTable.apnsEnvironment,
-        })
-        .from(pushNotificationTargetTable)
-        .where(
-          and(
-            eq(pushNotificationTargetTable.accountId, options.accountId),
-            eq(pushNotificationTargetTable.service, "apns"),
-            // Legacy targets registered before session binding are not
-            // delivered to until the app registers them again while signed in.
-            isNotNull(pushNotificationTargetTable.sessionId),
-          ),
-        )
-    ).filter(pushTargetHasToken);
-    if (tokens.length < 1) return;
-
-    const batches = new Map<
-      ApnsEnvironment,
-      { client: ApnsClient; tokens: string[] }
-    >();
-    for (const { token, apnsEnvironment } of tokens) {
-      const environment = apnsEnvironment ?? "production";
-      const batch = batches.get(environment);
-      if (batch != null) {
-        batch.tokens.push(token);
-      } else {
-        const client = getApnsClient(environment);
-        if (client != null)
-          batches.set(environment, { client, tokens: [token] });
-      }
-    }
-    if (batches.size < 1) return;
+    // Cheap check so no payload is built for accounts without APNs targets.
+    const candidates = await selectSessionBoundApnsTargets(
+      db,
+      options.accountId,
+    ).limit(1);
+    if (candidates.length < 1) return;
 
     const [payload, badge] = await Promise.all([
       buildPushNotificationPayload(db, options),
@@ -470,19 +490,45 @@ export async function sendApnsNotification(
       );
       return;
     }
-    const staleTokens = await Promise.all(
+
+    // Select the targets again right before sending: building the payload
+    // takes time, and a target revoked or re-registered by another account
+    // in the meantime must not receive this account's preview.
+    const batches = new Map<
+      ApnsEnvironment,
+      { client: ApnsClient; targets: ApnsSendTarget[] }
+    >();
+    for (const {
+      token,
+      sessionId,
+      apnsEnvironment,
+    } of await selectSessionBoundApnsTargets(db, options.accountId)) {
+      if (token == null || sessionId == null) continue;
+      const environment = apnsEnvironment ?? "production";
+      const batch = batches.get(environment);
+      if (batch != null) {
+        batch.targets.push({ token, sessionId });
+      } else {
+        const client = getApnsClient(environment);
+        if (client != null) {
+          batches.set(environment, { client, targets: [{ token, sessionId }] });
+        }
+      }
+    }
+    if (batches.size < 1) return;
+
+    const staleTargets = await Promise.all(
       Array.from(batches, ([environment, batch]) =>
         sendApnsBatch(
           batch.client,
           environment,
           options.accountId,
-          batch.tokens.map(
-            (token) => new Notification(token, notificationOptions),
-          ),
+          batch.targets,
+          notificationOptions,
         ),
       ),
     );
-    for (const stale of staleTokens) {
+    for (const stale of staleTargets) {
       await deleteStaleApnsTargets(db, options.accountId, stale);
     }
   } catch (error) {

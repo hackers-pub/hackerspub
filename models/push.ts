@@ -49,6 +49,16 @@ export interface RegisterPushNotificationTargetOptions {
    * that ending the session also removes the target.
    */
   sessionId?: Uuid | null;
+  /**
+   * Called inside the registration transaction after the target is written
+   * and before it commits, while the target row is still locked.  Throwing
+   * rolls the registration back, leaving any previous registration of the
+   * same token untouched.
+   */
+  beforeCommit?: (
+    tx: Database,
+    target: PushNotificationTarget,
+  ) => Promise<void>;
 }
 
 const APNS_ENVIRONMENTS: readonly ApnsEnvironment[] = ["production", "sandbox"];
@@ -344,7 +354,9 @@ export async function registerPushNotificationTarget(
             : isNotNull(pushNotificationTargetTable.token),
       })
       .returning();
-    return rows[0];
+    const target = rows[0];
+    if (target != null) await options.beforeCommit?.(tx, target);
+    return target;
   });
 }
 

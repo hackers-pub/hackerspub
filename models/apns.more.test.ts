@@ -23,7 +23,10 @@ import {
   unregisterApnsDeviceToken,
 } from "./apns.ts";
 import { encodeNodeId } from "./node-id.ts";
-import { registerPushNotificationTarget } from "./push.ts";
+import {
+  deletePushNotificationTargetsForSession,
+  registerPushNotificationTarget,
+} from "./push.ts";
 import {
   accountTable,
   actorTable,
@@ -322,12 +325,11 @@ test("sendApnsNotification only removes stale tokens and logs configuration fail
     ],
   });
   t.after(reset);
-  const stale = [
-    Errors.badDeviceToken,
-    Errors.deviceTokenNotForTopic,
-    Errors.unregistered,
-  ];
+  const stale = [Errors.badDeviceToken, Errors.unregistered];
+  // A wrong APNS_DEFAULT_TOPIC reports DeviceTokenNotForTopic for every
+  // token, so it must never delete targets.
   const configuration = [
+    Errors.deviceTokenNotForTopic,
     Errors.invalidProviderToken,
     Errors.topicDisallowed,
     Errors.badTopic,
@@ -814,4 +816,112 @@ test("buildApnsNotificationOptions keeps payloads within the APNs size limit", (
     assert.ok(body.endsWith("..."));
     assert.ok(body.length > 3);
   }
+});
+
+test("sendApnsNotification re-selects targets after building the payload", async (t) => {
+  configureApns(t);
+  const sent: string[] = [];
+  t.mock.method(
+    ApnsClient.prototype,
+    "sendMany",
+    (notifications: Notification[]) => {
+      sent.push(...notifications.map(({ deviceToken }) => deviceToken));
+      return Promise.resolve([]);
+    },
+  );
+  await withRollback(async (tx) => {
+    const a = await insertAccountWithActor(tx, {
+      username: "apnsreselecta",
+      name: "APNS Reselect A",
+      email: "apnsreselecta@example.com",
+    });
+    const b = await insertAccountWithActor(tx, {
+      username: "apnsreselectb",
+      name: "APNS Reselect B",
+      email: "apnsreselectb@example.com",
+    });
+    const moved = tokenWithSuffix("c1");
+    const kept = tokenWithSuffix("c2");
+    const revokedSession = generateUuidV7();
+    await registerApnsDeviceToken(tx, a.account.id, moved, {
+      sessionId: revokedSession,
+    });
+    await registerApnsDeviceToken(tx, a.account.id, kept, {
+      sessionId: generateUuidV7(),
+    });
+    // The unread badge query runs while the payload is being built: revoke
+    // A's session there and let B register the same device token.
+    const count = tx.$count.bind(tx);
+    t.mock.method(tx, "$count", (...args: Parameters<typeof count>) => {
+      // Nested counts are synchronous subquery builders; pause only the
+      // outer unread-notification count.
+      if (args[0] !== notificationTable) return count(...args);
+      return (async () => {
+        await deletePushNotificationTargetsForSession(tx, revokedSession);
+        await registerApnsDeviceToken(tx, b.account.id, moved, {
+          sessionId: generateUuidV7(),
+        });
+        return await count(...args);
+      })();
+    });
+    await sendApnsNotification(tx, {
+      accountId: a.account.id,
+      notificationId: generateUuidV7(),
+      type: "follow",
+      actorId: null,
+    });
+    assert.deepStrictEqual(sent, [kept]);
+  });
+});
+
+test("sendApnsNotification keeps a stale token re-registered by another session during the send", async (t) => {
+  configureApns(t);
+  let duringSend: (() => Promise<void>) | undefined;
+  t.mock.method(
+    ApnsClient.prototype,
+    "sendMany",
+    async (notifications: Notification[]) => {
+      await duringSend?.();
+      return notifications.map((notification) =>
+        apnsError(notification, Errors.unregistered),
+      );
+    },
+  );
+  await withRollback(async (tx) => {
+    const { account } = await insertAccountWithActor(tx, {
+      username: "apnssessionstale",
+      name: "APNS Session Stale",
+      email: "apnssessionstale@example.com",
+    });
+    const options = {
+      accountId: account.id,
+      notificationId: generateUuidV7(),
+      type: "follow",
+      actorId: null,
+    } as const;
+    const token = tokenWithSuffix("d1");
+    const newerSession = generateUuidV7();
+    await registerApnsDeviceToken(tx, account.id, token, {
+      sessionId: generateUuidV7(),
+    });
+    // Same environment, but the token is registered again by a newer session
+    // while the send to the older registration is in flight.
+    duringSend = async () => {
+      duringSend = undefined;
+      await registerApnsDeviceToken(tx, account.id, token, {
+        sessionId: newerSession,
+      });
+    };
+    await sendApnsNotification(tx, options);
+    const select = () =>
+      tx
+        .select({ sessionId: pushNotificationTargetTable.sessionId })
+        .from(pushNotificationTargetTable)
+        .where(eq(pushNotificationTargetTable.token, token));
+    assert.deepStrictEqual(await select(), [{ sessionId: newerSession }]);
+
+    // The registration that was actually sent to is still pruned.
+    await sendApnsNotification(tx, options);
+    assert.deepStrictEqual(await select(), []);
+  });
 });

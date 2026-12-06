@@ -488,3 +488,52 @@ test("prunePushNotificationTargetsForEndedSessions() removes targets of ended se
     );
   });
 });
+
+test("registerPushNotificationTargetForSession() keeps a live session's registration when a revoked session's write arrives late", async () => {
+  await withRollback(async (tx) => {
+    const { kv } = createTestKv();
+    const { account } = await insertAccountWithActor(tx, {
+      username: "pushsessionthree",
+      name: "Push Session Three",
+      email: "pushsessionthree@example.com",
+    });
+    // A authenticates, then A is revoked before its write reaches the database.
+    const a = await createSession(kv, {
+      accountId: account.id,
+      authenticationMethod: "passkey",
+    });
+    await deleteSession(kv, a.id);
+    await deletePushNotificationTargetsForSession(tx, a.id);
+    // B registers the same device token successfully in the meantime.
+    const b = await createSession(kv, {
+      accountId: account.id,
+      authenticationMethod: "passkey",
+    });
+    const registered = await registerPushNotificationTargetForSession(
+      tx,
+      kv,
+      b,
+      { service: "apns", token: apnsToken(9) },
+    );
+    assert.equal(registered.status, "registered");
+    // A's delayed upsert must not take the token over or remove it.
+    assert.deepEqual(
+      await registerPushNotificationTargetForSession(tx, kv, a, {
+        service: "apns",
+        token: apnsToken(9),
+        apnsEnvironment: "sandbox",
+      }),
+      { status: "session_ended" },
+    );
+    assert.deepEqual(
+      await tx
+        .select({
+          sessionId: pushNotificationTargetTable.sessionId,
+          apnsEnvironment: pushNotificationTargetTable.apnsEnvironment,
+        })
+        .from(pushNotificationTargetTable)
+        .where(eq(pushNotificationTargetTable.token, apnsToken(9))),
+      [{ sessionId: b.id, apnsEnvironment: "production" }],
+    );
+  });
+});

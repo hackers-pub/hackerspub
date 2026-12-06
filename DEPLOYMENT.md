@@ -1392,6 +1392,9 @@ always delivered through `api.sandbox.push.apple.com`, whatever `APNS_HOST`
 says, so a debug build can receive notifications from the production server.
 Tokens registered before the `apns_environment` column existed are treated as
 production tokens.
+A wrong `APNS_DEFAULT_TOPIC` makes APNs reject every token with
+`DeviceTokenNotForTopic`; this is logged once as a configuration error and
+no device tokens are deleted, so fixing the variable restores delivery.
 
 APNs targets are bound to the login session that registered them.  Revoking a
 session, or the API invalidating it (organization sessions, banned accounts,

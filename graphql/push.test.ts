@@ -1069,3 +1069,54 @@ test("APNS unregistration keeps a token re-registered by a newer session", async
     }
   });
 });
+
+test("a revoked session's delayed APNS registration leaves a live session's token alone", async () => {
+  await withRollback(async (tx) => {
+    const account = await insertAccountWithActor(tx, {
+      username: "graphqlpushthree",
+      name: "GraphQL Push Three",
+      email: "graphqlpushthree@example.com",
+    });
+    const { kv } = createTestKv();
+    const a = await createSession(kv, {
+      accountId: account.account.id,
+      authenticationMethod: "passkey",
+    });
+    const b = await createSession(kv, {
+      accountId: account.account.id,
+      authenticationMethod: "passkey",
+    });
+    const contextA = makeUserContext(tx, account.account, { kv, session: a });
+    const contextB = makeUserContext(tx, account.account, { kv, session: b });
+    await deleteSession(kv, a.id);
+    await deletePushNotificationTargetsForSession(tx, a.id);
+    const variableValues = { input: { service: "APNS", token: apnsToken(13) } };
+    const fromB = await execute({
+      schema,
+      document: registerMutation,
+      variableValues,
+      contextValue: contextB,
+      onError: "NO_PROPAGATE",
+    });
+    assert.equal(
+      (toPlainJson(fromB.data) as Record<string, { __typename: string }>)
+        .registerPushNotificationTarget.__typename,
+      "RegisterPushNotificationTargetPayload",
+    );
+    const fromA = await execute({
+      schema,
+      document: registerMutation,
+      variableValues,
+      contextValue: contextA,
+      onError: "NO_PROPAGATE",
+    });
+    assert.equal(fromA.errors, undefined);
+    assert.deepEqual(toPlainJson(fromA.data), {
+      registerPushNotificationTarget: { __typename: "NotAuthenticatedError" },
+    });
+    assert.deepEqual(
+      (await listTargets(tx, account.account.id)).map((row) => row.sessionId),
+      [b.id],
+    );
+  });
+});

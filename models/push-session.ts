@@ -4,7 +4,6 @@ import type Keyv from "keyv";
 import type { Database } from "./db.ts";
 import { isActorBanned } from "./moderation.ts";
 import {
-  deletePushNotificationTargetsForSession,
   registerPushNotificationTarget,
   type RegisterPushNotificationTargetInput,
 } from "./push.ts";
@@ -28,18 +27,26 @@ export type SessionPushNotificationTargetRegistration =
   /** The registering session ended while the request was in flight. */
   | { readonly status: "session_ended" };
 
+class SessionEndedError extends Error {
+  public constructor() {
+    super("The registering session has ended.");
+    this.name = "SessionEndedError";
+  }
+}
+
 /**
  * Registers a push notification target on behalf of an authenticated login
- * session.  APNs targets are bound to `session`, and once the write has
- * committed the session is looked up again: if it was signed out, revoked,
- * or invalidated after the request authenticated, the session's APNs targets
- * are deleted and `session_ended` is returned.
+ * session.  APNs targets are bound to `session`, and before the write commits
+ * the session is looked up again: if it was signed out, revoked, or
+ * invalidated after the request authenticated, the write is rolled back and
+ * `session_ended` is returned.  Rolling back (rather than deleting afterwards)
+ * keeps a registration of the same token by another, live session intact.
  *
  * Session-ending code paths delete the session from the key-value store
- * before deleting its APNs targets.  Either that target deletion runs after
- * this write and removes the new target, or the session is already gone when
- * it is looked up here and this function removes the target itself, so a
- * target never outlives its session.
+ * before deleting its APNs targets.  If the session is still present when
+ * checked, its later target deletion waits for this transaction's row lock
+ * and then removes the committed target; if it is already gone, nothing is
+ * committed.  Either way a target never outlives its session.
  */
 export async function registerPushNotificationTargetForSession(
   db: Database,
@@ -47,26 +54,35 @@ export async function registerPushNotificationTargetForSession(
   session: Pick<Session, "id" | "accountId">,
   input: RegisterPushNotificationTargetInput,
 ): Promise<SessionPushNotificationTargetRegistration> {
-  const target = await registerPushNotificationTarget(
-    db,
-    session.accountId,
-    input,
-    { sessionId: session.id },
-  );
-  if (target == null) return { status: "invalid" };
-  // FCM and Web Push targets are not bound to sessions.
-  if (target.service !== "apns") return { status: "registered", target };
-  const current = await getSession(kv, session.id);
-  if (current != null && current.accountId === session.accountId) {
-    return { status: "registered", target };
+  let target: PushNotificationTarget | undefined;
+  try {
+    target = await registerPushNotificationTarget(
+      db,
+      session.accountId,
+      input,
+      {
+        sessionId: session.id,
+        async beforeCommit(_tx, written) {
+          // FCM and Web Push targets are not bound to sessions.
+          if (written.service !== "apns") return;
+          const current = await getSession(kv, session.id);
+          if (current == null || current.accountId !== session.accountId) {
+            throw new SessionEndedError();
+          }
+        },
+      },
+    );
+  } catch (error) {
+    if (!(error instanceof SessionEndedError)) throw error;
+    logger.info(
+      "Session {sessionId} of account {accountId} ended while registering an " +
+        "APNs push target; the registration was rolled back.",
+      { sessionId: session.id, accountId: session.accountId },
+    );
+    return { status: "session_ended" };
   }
-  const deleted = await deletePushNotificationTargetsForSession(db, session.id);
-  logger.info(
-    "Session {sessionId} of account {accountId} ended while registering an " +
-      "APNs push target; deleted {deleted} target(s).",
-    { sessionId: session.id, accountId: session.accountId, deleted },
-  );
-  return { status: "session_ended" };
+  if (target == null) return { status: "invalid" };
+  return { status: "registered", target };
 }
 
 export interface PruneSessionBoundPushTargetsOptions {
