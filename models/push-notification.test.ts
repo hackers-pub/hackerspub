@@ -1,6 +1,7 @@
 import assert from "node:assert";
 import test from "node:test";
 import { eq } from "drizzle-orm";
+import { encodeNodeId } from "./node-id.ts";
 import { buildPushNotificationPayload } from "./push-notification.ts";
 import { accountTable, postTable } from "./schema.ts";
 import { generateUuidV7 } from "./uuid.ts";
@@ -36,9 +37,10 @@ test("buildPushNotificationPayload() includes previews according to account poli
       visibility: "followers",
     });
 
+    const notificationId = generateUuidV7();
     const publicPayload = await buildPushNotificationPayload(tx, {
       accountId: account.id,
-      notificationId: generateUuidV7(),
+      notificationId,
       type: "mention",
       actorId: actor.id,
       postId: publicPost.id,
@@ -47,6 +49,32 @@ test("buildPushNotificationPayload() includes previews according to account poli
       publicPayload.body,
       "Sender mentioned you.\nVisible preview text",
     );
+    assert.deepStrictEqual(publicPayload.data, {
+      notificationId,
+      type: "mention",
+      accountNodeId: encodeNodeId("Account", account.id),
+      actorId: actor.id,
+      actorHandle: actor.handle,
+      postId: publicPost.id,
+      postNodeId: encodeNodeId("Note", publicPost.id),
+    });
+
+    const missingActorId = generateUuidV7();
+    const missingPostId = generateUuidV7();
+    const missingPayload = await buildPushNotificationPayload(tx, {
+      accountId: account.id,
+      notificationId,
+      type: "mention",
+      actorId: missingActorId,
+      postId: missingPostId,
+    });
+    assert.deepStrictEqual(missingPayload.data, {
+      notificationId,
+      type: "mention",
+      accountNodeId: encodeNodeId("Account", account.id),
+      actorId: missingActorId,
+      postId: missingPostId,
+    });
 
     const followersPayload = await buildPushNotificationPayload(tx, {
       accountId: account.id,

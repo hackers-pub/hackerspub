@@ -2,6 +2,7 @@ import { eq } from "drizzle-orm";
 import type { Database } from "./db.ts";
 import { stripHtml } from "./html.ts";
 import { negotiateLocale } from "./i18n.ts";
+import { encodeNodeId } from "./node-id.ts";
 import {
   accountTable,
   actorTable,
@@ -27,8 +28,11 @@ export interface PushNotificationPayload {
   data: {
     notificationId: Uuid;
     type: NotificationType;
+    accountNodeId: string;
     actorId?: Uuid;
+    actorHandle?: string;
     postId?: Uuid;
+    postNodeId?: string;
   };
 }
 
@@ -364,6 +368,8 @@ export async function buildPushNotificationPayload(
       ? Promise.resolve([])
       : db
           .select({
+            id: postTable.id,
+            type: postTable.type,
             visibility: postTable.visibility,
             sensitive: postTable.sensitive,
             summary: postTable.summary,
@@ -379,13 +385,15 @@ export async function buildPushNotificationPayload(
     pushNotificationPreviewPolicy: "public_only",
   };
   const locale = selectPushNotificationLocale(account.locales);
+  const [actor] = actorRows;
+  const [post] = postRows;
   const name =
     options.actorId == null
       ? PUSH_NOTIFICATION_MESSAGES[locale].system
-      : actorRows[0] == null
+      : actor == null
         ? PUSH_NOTIFICATION_MESSAGES[locale].someone
-        : actorName(actorRows[0]);
-  const preview = postPreview(account, postRows[0] ?? null);
+        : actorName(actor);
+  const preview = postPreview(account, post ?? null);
   const body = genericBody(locale, options.type, name, options.emoji);
 
   return {
@@ -395,8 +403,11 @@ export async function buildPushNotificationPayload(
     data: {
       notificationId: options.notificationId,
       type: options.type,
+      accountNodeId: encodeNodeId("Account", options.accountId),
       ...(options.actorId == null ? {} : { actorId: options.actorId }),
+      ...(actor == null ? {} : { actorHandle: actor.handle }),
       ...(options.postId == null ? {} : { postId: options.postId }),
+      ...(post == null ? {} : { postNodeId: encodeNodeId(post.type, post.id) }),
     },
   };
 }

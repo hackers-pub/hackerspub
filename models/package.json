@@ -42,6 +42,7 @@
     "./moderation-notification": "./moderation-notification.ts",
     "./muting": "./muting.ts",
     "./news": "./news.ts",
+    "./node-id": "./node-id.ts",
     "./note": "./note.ts",
     "./notification": "./notification.ts",
     "./organization": "./organization.ts",

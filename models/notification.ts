@@ -1,12 +1,14 @@
 import { getLogger } from "@logtape/logtape";
-import { and, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, eq, gt, inArray, isNull, or, sql } from "drizzle-orm";
 import { type ApnsNotificationOptions, sendApnsNotification } from "./apns.ts";
 import { type FcmNotificationOptions, sendFcmNotification } from "./fcm.ts";
 import { sendWebPushNotification } from "./webpush.ts";
 import { type Database, runInTransaction, type Transaction } from "./db.ts";
 import {
   type Account,
+  accountTable,
   type Actor,
+  actorTable,
   type CustomEmoji,
   type Instance,
   type Notification,
@@ -19,6 +21,39 @@ import { generateUuidV7, type Uuid } from "./uuid.ts";
 const logger = getLogger(["hackerspub", "models", "notification"]);
 
 type NotificationDatabase = Database | Transaction;
+
+export async function countUnreadNotifications(
+  db: NotificationDatabase,
+  accountId: Uuid,
+): Promise<number> {
+  return db.$count(
+    notificationTable,
+    and(
+      eq(notificationTable.accountId, accountId),
+      sql`${notificationTable.created} > COALESCE(
+        (
+          SELECT ${accountTable.notificationRead}
+          FROM ${accountTable}
+          WHERE ${accountTable.id} = ${accountId}
+        ),
+        '-infinity'::timestamptz
+      )`,
+      or(
+        gt(
+          db.$count(
+            actorTable,
+            sql`${actorTable.id} = ANY(${notificationTable.actorIds})`,
+          ),
+          0,
+        ),
+        and(
+          eq(notificationTable.type, "invitation_granted"),
+          sql`cardinality(${notificationTable.actorIds}) = 0`,
+        ),
+      ),
+    ),
+  );
+}
 
 async function sendApnsNotificationBestEffort(
   db: Database,

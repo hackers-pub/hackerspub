@@ -1,13 +1,23 @@
 import process from "node:process";
+import timers from "node:timers";
 import { getLogger } from "@logtape/logtape";
 import { and, eq } from "drizzle-orm";
-import { ApnsClient, Errors, Host, Notification } from "apns2";
-import type { Database } from "./db.ts";
 import {
-  type CustomEmoji,
-  type NotificationType,
-  pushNotificationTargetTable,
-} from "./schema.ts";
+  ApnsClient,
+  ApnsError,
+  Errors,
+  Host,
+  Notification,
+  Priority,
+  PushType,
+} from "apns2";
+import type { Database } from "./db.ts";
+import { countUnreadNotifications } from "./notification.ts";
+import { type ApnsEnvironment, pushNotificationTargetTable } from "./schema.ts";
+import {
+  buildPushNotificationPayload,
+  type PushNotificationPayloadOptions,
+} from "./push-notification.ts";
 import {
   deleteStalePushNotificationTargets,
   MAX_PUSH_NOTIFICATION_TARGETS_PER_SERVICE,
@@ -18,6 +28,20 @@ import {
 import type { Uuid } from "./uuid.ts";
 
 const logger = getLogger(["hackerspub", "models", "apns"]);
+const APNS_REQUEST_TIMEOUT_MS = 5000;
+const staleErrorReasons = new Set<string>([
+  Errors.badDeviceToken,
+  Errors.deviceTokenNotForTopic,
+  Errors.unregistered,
+]);
+const configurationErrorReasons = new Set<string>([
+  Errors.invalidProviderToken,
+  Errors.topicDisallowed,
+  Errors.badTopic,
+  Errors.missingTopic,
+  Errors.badCertificateEnvironment,
+  Errors.expiredProviderToken,
+]);
 export const MAX_APNS_DEVICE_TOKENS_PER_ACCOUNT =
   MAX_PUSH_NOTIFICATION_TARGETS_PER_SERVICE;
 export { normalizeApnsDeviceToken } from "./push.ts";
@@ -30,17 +54,19 @@ interface ApnsConfig {
   host?: string;
 }
 
-export interface ApnsNotificationOptions {
-  accountId: Uuid;
-  notificationId: Uuid;
-  type: NotificationType;
-  actorId: Uuid | null;
-  postId?: Uuid | null;
-  emoji?: string | CustomEmoji | null;
-}
+export type ApnsNotificationOptions = PushNotificationPayloadOptions;
 
-let apnsClient: ApnsClient | null | undefined;
+const apnsClients = new Map<ApnsEnvironment, ApnsClient | null>();
+const loggedConfigurationErrorReasons = new Set<string>();
 let hasLoggedApnsDisabled = false;
+
+export async function resetApnsStateForTesting(): Promise<void> {
+  const clients = [...apnsClients.values()];
+  apnsClients.clear();
+  loggedConfigurationErrorReasons.clear();
+  hasLoggedApnsDisabled = false;
+  await Promise.all(clients.map((client) => client?.destroy()));
+}
 
 function getEnvString(name: string): string | undefined {
   const value = process.env[name]?.trim();
@@ -83,8 +109,9 @@ function getApnsConfig(): ApnsConfig | null {
   };
 }
 
-function getApnsClient(): ApnsClient | null {
-  if (apnsClient !== undefined) return apnsClient;
+function getApnsClient(environment: ApnsEnvironment): ApnsClient | null {
+  const cached = apnsClients.get(environment);
+  if (cached !== undefined) return cached;
   const config = getApnsConfig();
   if (config == null) {
     if (!hasLoggedApnsDisabled) {
@@ -93,21 +120,33 @@ function getApnsClient(): ApnsClient | null {
       );
       hasLoggedApnsDisabled = true;
     }
-    apnsClient = null;
+    apnsClients.set(environment, null);
     return null;
   }
   try {
-    apnsClient = new ApnsClient({
+    const client = new ApnsClient({
       team: config.teamId,
       keyId: config.keyId,
       signingKey: config.signingKey,
       defaultTopic: config.defaultTopic,
-      host: config.host,
+      host:
+        environment === "sandbox"
+          ? Host.development
+          : (config.host ?? Host.production),
+      // apns2 12.2.0 ignores this option; sendApnsBatch also bounds our wait.
+      requestTimeout: APNS_REQUEST_TIMEOUT_MS,
     });
-    return apnsClient;
+    apnsClients.set(environment, client);
+    return client;
   } catch (error) {
-    logger.error("Failed to initialize APNS client: {error}", { error });
-    apnsClient = null;
+    logger.error(
+      "Failed to initialize APNS client in {environment}: {errorName}",
+      () => ({
+        environment,
+        errorName: getErrorName(error),
+      }),
+    );
+    apnsClients.set(environment, null);
     return null;
   }
 }
@@ -134,46 +173,90 @@ export async function unregisterApnsDeviceToken(
   });
 }
 
-function getApnsAlert(
-  type: NotificationType,
-  emoji?: string | CustomEmoji | null,
-): string {
-  switch (type) {
-    case "follow":
-      return "You have a new follower.";
-    case "mention":
-      return "You were mentioned in a post.";
-    case "reply":
-      return "You received a reply.";
-    case "share":
-      return "Your post was shared.";
-    case "quote":
-      return "Your post was quoted.";
-    case "shared_post_updated":
-      return "A post you shared was updated.";
-    case "quoted_post_updated":
-      return "A post you quoted was updated.";
-    case "poll_ended":
-      return "A poll ended.";
-    case "organization_invitation":
-      return "You have an organization invitation.";
-    case "organization_conversion_request":
-      return "You have an organization conversion request.";
-    case "article_translation_source_changed":
-      return "The original of an article you translated has changed.";
-    case "invitation_granted":
-      return "You received invitation slots.";
-    case "react": {
-      const emojiText = typeof emoji === "string" ? emoji : emoji?.name;
-      return emojiText == null
-        ? "Someone reacted to your post."
-        : `Someone reacted ${emojiText} to your post.`;
-    }
-  }
+function getErrorName(error: unknown): string {
+  // Raw transport and database errors can include tokens or credentials.
+  return error instanceof Error ? error.name : "UnknownError";
 }
 
 function getDeviceTokenSuffix(deviceToken: string): string {
-  return deviceToken.length <= 8 ? deviceToken : deviceToken.slice(-8);
+  return deviceToken.length <= 8 ? "[redacted]" : deviceToken.slice(-8);
+}
+
+async function sendApnsBatch(
+  client: ApnsClient,
+  environment: ApnsEnvironment,
+  accountId: Uuid,
+  notifications: Notification[],
+): Promise<string[]> {
+  let cancelTimer: (() => void) | undefined;
+  try {
+    const results = await Promise.race([
+      client.sendMany(notifications),
+      new Promise<undefined>((resolve) => {
+        const timer = timers.setTimeout(resolve, APNS_REQUEST_TIMEOUT_MS);
+        cancelTimer = () => timers.clearTimeout(timer);
+      }),
+    ]);
+    if (results == null) {
+      logger.warn(
+        "APNS send timed out for account {accountId} in {environment} ({tokenCount} devices)",
+        { accountId, environment, tokenCount: notifications.length },
+      );
+      return [];
+    }
+    const staleTokens: string[] = [];
+    for (const result of results) {
+      if (!("error" in result)) continue;
+      const { error } = result;
+      // apns2 also returns transport errors here despite its declared type.
+      if (!(error instanceof ApnsError)) {
+        logger.warn(
+          "APNS transport error for account {accountId} in {environment}: {errorName}",
+          () => ({
+            accountId,
+            environment,
+            errorName: getErrorName(error),
+          }),
+        );
+        continue;
+      }
+      const { reason } = error;
+      if (configurationErrorReasons.has(reason)) {
+        if (!loggedConfigurationErrorReasons.has(reason)) {
+          loggedConfigurationErrorReasons.add(reason);
+          logger.error("APNS configuration error in {environment}: {reason}", {
+            environment,
+            reason,
+          });
+        }
+        continue;
+      }
+      const { deviceToken } = error.notification;
+      logger.warn(
+        "APNS send failed for account {accountId} in {environment}, token suffix {deviceTokenSuffix}: {reason}",
+        () => ({
+          accountId,
+          environment,
+          deviceTokenSuffix: getDeviceTokenSuffix(deviceToken),
+          reason,
+        }),
+      );
+      if (staleErrorReasons.has(reason)) staleTokens.push(deviceToken);
+    }
+    return staleTokens;
+  } catch (error) {
+    logger.warn(
+      "APNS batch failed for account {accountId} in {environment}: {errorName}",
+      () => ({
+        accountId,
+        environment,
+        errorName: getErrorName(error),
+      }),
+    );
+    return [];
+  } finally {
+    cancelTimer?.();
+  }
 }
 
 export async function sendApnsNotification(
@@ -181,12 +264,11 @@ export async function sendApnsNotification(
   options: ApnsNotificationOptions,
 ): Promise<void> {
   try {
-    const client = getApnsClient();
-    if (client == null) return;
     const tokens = (
       await db
         .select({
           token: pushNotificationTargetTable.token,
+          apnsEnvironment: pushNotificationTargetTable.apnsEnvironment,
         })
         .from(pushNotificationTargetTable)
         .where(
@@ -198,71 +280,67 @@ export async function sendApnsNotification(
     ).filter(pushTargetHasToken);
     if (tokens.length < 1) return;
 
-    const emojiText =
+    const batches = new Map<
+      ApnsEnvironment,
+      { client: ApnsClient; tokens: string[] }
+    >();
+    for (const { token, apnsEnvironment } of tokens) {
+      const environment = apnsEnvironment ?? "production";
+      const batch = batches.get(environment);
+      if (batch != null) {
+        batch.tokens.push(token);
+      } else {
+        const client = getApnsClient(environment);
+        if (client != null)
+          batches.set(environment, { client, tokens: [token] });
+      }
+    }
+    if (batches.size < 1) return;
+
+    const [{ title, body, data }, badge] = await Promise.all([
+      buildPushNotificationPayload(db, options),
+      countUnreadNotifications(db, options.accountId),
+    ]);
+    const emoji =
       typeof options.emoji === "string"
         ? options.emoji
         : (options.emoji?.name ?? null);
-
-    const notifications = tokens.map(
-      ({ token }) =>
-        new Notification(token, {
-          alert: getApnsAlert(options.type, options.emoji),
-          threadId: "notifications",
-          collapseId: `notifications-${options.accountId}`,
-          data: {
-            notificationId: options.notificationId,
-            type: options.type,
-            ...(options.actorId == null ? {} : { actorId: options.actorId }),
-            postId: options.postId ?? null,
-            emoji: emojiText,
-          },
-        }),
+    const notificationOptions = {
+      alert: { title, body },
+      badge,
+      sound: "default",
+      threadId: options.postId ?? options.type,
+      collapseId: options.notificationId,
+      expiration: new Date(Date.now() + 24 * 60 * 60 * 1000),
+      priority: Priority.immediate,
+      type: PushType.alert,
+      data: { v: 1, ...data, emoji },
+    };
+    const staleTokens = await Promise.all(
+      Array.from(batches, ([environment, batch]) =>
+        sendApnsBatch(
+          batch.client,
+          environment,
+          options.accountId,
+          batch.tokens.map(
+            (token) => new Notification(token, notificationOptions),
+          ),
+        ),
+      ),
     );
-
-    let results: Awaited<ReturnType<ApnsClient["sendMany"]>>;
-    try {
-      results = await client.sendMany(notifications);
-    } catch (error) {
-      logger.error(
-        "Failed to send APNS notifications for account {accountId}: {error}",
-        {
-          accountId: options.accountId,
-          error,
-        },
-      );
-      return;
-    }
-
-    const staleTokens = new Set<string>();
-    for (const result of results) {
-      if (!("error" in result)) continue;
-      const { error } = result;
-      const deviceToken = error.notification.deviceToken;
-      logger.warn(
-        "APNS send failed for account {accountId}, token suffix {deviceTokenSuffix}: {reason}",
-        () => ({
-          accountId: options.accountId,
-          deviceTokenSuffix: getDeviceTokenSuffix(deviceToken),
-          reason: error.reason,
-        }),
-      );
-      if (
-        error.reason === Errors.badDeviceToken ||
-        error.reason === Errors.deviceTokenNotForTopic ||
-        error.reason === Errors.unregistered
-      ) {
-        staleTokens.add(deviceToken);
-      }
-    }
-
-    if (staleTokens.size < 1) return;
-    await deleteStalePushNotificationTargets(db, options.accountId, "apns", [
-      ...staleTokens,
-    ]);
+    await deleteStalePushNotificationTargets(
+      db,
+      options.accountId,
+      "apns",
+      staleTokens.flat(),
+    );
   } catch (error) {
-    logger.error("Unexpected APNS error for account {accountId}: {error}", {
-      accountId: options.accountId,
-      error,
-    });
+    logger.error(
+      "Unexpected APNS error for account {accountId}: {errorName}",
+      () => ({
+        accountId: options.accountId,
+        errorName: getErrorName(error),
+      }),
+    );
   }
 }

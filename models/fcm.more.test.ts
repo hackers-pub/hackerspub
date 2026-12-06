@@ -62,6 +62,7 @@ test("sendFcmNotification dispatches per-token requests concurrently and prunes 
   let inFlight = 0;
   let maxInFlight = 0;
   const sentTokens: string[] = [];
+  const sentBodies = new Map<string, unknown>();
 
   globalThis.fetch = async (
     input: RequestInfo | URL,
@@ -82,6 +83,7 @@ test("sendFcmNotification dispatches per-token requests concurrently and prunes 
         const body = JSON.parse(String(init?.body ?? "{}"));
         const token = body?.message?.token as string;
         sentTokens.push(token);
+        sentBodies.set(token, body);
         if (token === staleToken) {
           return new Response(
             JSON.stringify({
@@ -147,15 +149,30 @@ test("sendFcmNotification dispatches per-token requests concurrently and prunes 
         });
       }
 
+      const notificationId = generateUuidV7();
+      const actorId = generateUuidV7();
       await sendFcmNotification(tx, {
         accountId: account.id,
-        notificationId: generateUuidV7(),
+        notificationId,
         type: "follow",
-        actorId: generateUuidV7(),
+        actorId,
       });
 
       assert.equal(sentTokens.length, allTokens.length);
       assert.deepEqual(new Set(sentTokens), new Set(allTokens));
+      assert.deepEqual(sentBodies.get(activeTokens[0]), {
+        message: {
+          token: activeTokens[0],
+          data: {
+            notificationId,
+            type: "follow",
+            actorId,
+            postId: "",
+            emoji: "",
+            alert: "You have a new follower.",
+          },
+        },
+      });
       assert.ok(
         maxInFlight > 1,
         `expected concurrent dispatch, observed maxInFlight=${maxInFlight}`,
