@@ -76,6 +76,10 @@ function createOperations(
       skipped: false,
       skipReason: null,
     }),
+    prunePushNotificationTargetsForEndedSessions: async () => ({
+      scanned: 0,
+      deleted: 0,
+    }),
     ...overrides,
   };
 }
@@ -96,6 +100,7 @@ test("worker job schedules preserve the Deno worker cadence", () => {
     { name: "prune-transactional-outbox", schedule: "30 3 * * *" },
     { name: "prune-article-view-deduplications", schedule: "45 3 * * *" },
     { name: "distribute-invitations", schedule: "15 0 * * 1,4" },
+    { name: "prune-session-bound-push-targets", schedule: "20 4 * * *" },
   ]);
 });
 
@@ -580,4 +585,95 @@ test("distribute-invitations tolerates a skipped tick", async () => {
   const job = jobs.find((job) => job.name === "distribute-invitations");
   assert.ok(job != null);
   await job.run(new Date("2026-11-02T00:15:00.000Z"));
+});
+
+test("prune-session-bound-push-targets passes the database and KV store", async () => {
+  const db = createDatabase();
+  const kv = {} as never;
+  let received: { db: unknown; kv: unknown } | undefined;
+  const jobs = createWorkerJobs(
+    {
+      db,
+      kv,
+      email,
+      emailBudget,
+      emailFrom: "admin@example.com",
+      origin: "https://example.com/",
+    },
+    {
+      operations: createOperations({
+        prunePushNotificationTargetsForEndedSessions: async (
+          passedDb,
+          passedKv,
+        ) => {
+          received = { db: passedDb, kv: passedKv };
+          return { scanned: 3, deleted: 1 };
+        },
+      }),
+    },
+  );
+  const job = jobs.find(
+    (job) => job.name === "prune-session-bound-push-targets",
+  );
+  assert.ok(job != null);
+  await job.run(new Date("2026-11-02T04:20:00.000Z"));
+  assert.equal(received?.db, db);
+  assert.equal(received?.kv, kv);
+});
+
+test("prune-session-bound-push-targets skips without a KV store", async () => {
+  let called = false;
+  const jobs = createWorkerJobs(
+    {
+      db: createDatabase(),
+      email,
+      emailBudget,
+      emailFrom: "admin@example.com",
+      origin: "https://example.com/",
+    },
+    {
+      operations: createOperations({
+        prunePushNotificationTargetsForEndedSessions: async () => {
+          called = true;
+          return { scanned: 0, deleted: 0 };
+        },
+      }),
+    },
+  );
+  const job = jobs.find(
+    (job) => job.name === "prune-session-bound-push-targets",
+  );
+  assert.ok(job != null);
+  await job.run(new Date("2026-11-02T04:20:00.000Z"));
+  assert.equal(called, false);
+});
+
+test("scheduled executor runs the session-bound push target sweep", async () => {
+  let runs = 0;
+  const jobs = createWorkerJobs(
+    {
+      db: createDatabase(),
+      kv: {} as never,
+      email,
+      emailBudget,
+      emailFrom: "admin@example.com",
+      origin: "https://example.com/",
+    },
+    {
+      operations: createOperations({
+        prunePushNotificationTargetsForEndedSessions: async () => {
+          runs++;
+          return { scanned: 0, deleted: 0 };
+        },
+      }),
+    },
+  );
+  await createScheduledWorkerJobExecutor(jobs)(
+    {
+      jobName: "prune-session-bound-push-targets",
+      scheduled: "2026-11-02T04:20:00.000Z",
+    },
+    { signal: new AbortController().signal, attempt: 0 },
+  );
+  assert.equal(runs, 1);
 });

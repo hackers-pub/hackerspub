@@ -1,10 +1,19 @@
 import assert from "node:assert";
 import process from "node:process";
 import test from "node:test";
-import { clearWebPushEnvConfigCacheForTesting } from "@hackerspub/models/webpush";
-import { execute, parse } from "graphql";
-import { schema } from "./mod.ts";
+import { registerPushNotificationTarget } from "@hackerspub/models/push";
 import {
+  actorTable,
+  pushNotificationTargetTable,
+} from "@hackerspub/models/schema";
+import { createSession } from "@hackerspub/models/session";
+import { generateUuidV7, type Uuid } from "@hackerspub/models/uuid";
+import { clearWebPushEnvConfigCacheForTesting } from "@hackerspub/models/webpush";
+import { eq } from "drizzle-orm";
+import { execute, parse } from "graphql";
+import { createYogaServer, schema } from "./mod.ts";
+import {
+  createTestKv,
   insertAccountWithActor,
   makeGuestContext,
   makeUserContext,
@@ -585,5 +594,350 @@ test("legacy FCM mutation aliases round-trip device tokens", async () => {
         unregistered: true,
       },
     });
+  });
+});
+
+const revokeSessionMutation = parse(`
+  mutation RevokeSessionForPush($sessionId: UUID!) {
+    revokeSession(sessionId: $sessionId) {
+      id
+    }
+  }
+`);
+
+function apnsToken(seed: number): string {
+  return seed.toString(16).padStart(2, "0").repeat(32);
+}
+
+async function listTargets(
+  tx: Parameters<Parameters<typeof withRollback>[0]>[0],
+  accountId: Uuid,
+) {
+  return await tx
+    .select({
+      service: pushNotificationTargetTable.service,
+      token: pushNotificationTargetTable.token,
+      sessionId: pushNotificationTargetTable.sessionId,
+      apnsEnvironment: pushNotificationTargetTable.apnsEnvironment,
+    })
+    .from(pushNotificationTargetTable)
+    .where(eq(pushNotificationTargetTable.accountId, accountId))
+    .orderBy(pushNotificationTargetTable.token);
+}
+
+test("registerPushNotificationTarget binds APNS targets to the session and environment", async () => {
+  await withRollback(async (tx) => {
+    const account = await insertAccountWithActor(tx, {
+      username: "graphqlpushenv",
+      name: "GraphQL Push Env",
+      email: "graphqlpushenv@example.com",
+    });
+    const context = makeUserContext(tx, account.account);
+    const sessionId = (await context.session)!.id;
+
+    for (const [token, apnsEnvironment] of [
+      [apnsToken(1), "SANDBOX"],
+      [apnsToken(2), "PRODUCTION"],
+      [apnsToken(3), undefined],
+    ] as const) {
+      const result = await execute({
+        schema,
+        document: registerMutation,
+        variableValues: {
+          input: { service: "APNS", token, apnsEnvironment },
+        },
+        contextValue: context,
+        onError: "NO_PROPAGATE",
+      });
+      assert.equal(result.errors, undefined);
+      assert.equal(
+        (
+          toPlainJson(result.data) as {
+            registerPushNotificationTarget: { __typename: string };
+          }
+        ).registerPushNotificationTarget.__typename,
+        "RegisterPushNotificationTargetPayload",
+      );
+    }
+
+    assert.deepEqual(await listTargets(tx, account.account.id), [
+      {
+        service: "apns",
+        token: apnsToken(1),
+        sessionId,
+        apnsEnvironment: "sandbox",
+      },
+      {
+        service: "apns",
+        token: apnsToken(2),
+        sessionId,
+        apnsEnvironment: "production",
+      },
+      {
+        service: "apns",
+        token: apnsToken(3),
+        sessionId,
+        apnsEnvironment: "production",
+      },
+    ]);
+  });
+});
+
+test("registerPushNotificationTarget rejects apnsEnvironment for FCM and Web Push", async () => {
+  await withRollback(async (tx) => {
+    const account = await insertAccountWithActor(tx, {
+      username: "graphqlpushenvreject",
+      name: "GraphQL Push Env Reject",
+      email: "graphqlpushenvreject@example.com",
+    });
+
+    for (const input of [
+      { service: "FCM", token: "fcm-token", apnsEnvironment: "PRODUCTION" },
+      {
+        service: "WEB_PUSH",
+        endpoint: "https://push.example/env",
+        p256dh: validWebPushP256dh,
+        auth: validWebPushAuth,
+        apnsEnvironment: "SANDBOX",
+      },
+    ]) {
+      const result = await execute({
+        schema,
+        document: registerMutation,
+        variableValues: { input },
+        contextValue: makeUserContext(tx, account.account),
+        onError: "NO_PROPAGATE",
+      });
+      assert.equal(result.errors, undefined);
+      assert.deepEqual(toPlainJson(result.data), {
+        registerPushNotificationTarget: {
+          __typename: "InvalidInputError",
+          inputPath: "apnsEnvironment",
+        },
+      });
+    }
+    assert.deepEqual(await listTargets(tx, account.account.id), []);
+  });
+});
+
+test("legacy registerApnsDeviceToken binds the token to the session", async () => {
+  await withRollback(async (tx) => {
+    const account = await insertAccountWithActor(tx, {
+      username: "graphqlpushlegacysession",
+      name: "GraphQL Push Legacy Session",
+      email: "graphqlpushlegacysession@example.com",
+    });
+    const context = makeUserContext(tx, account.account);
+    const result = await execute({
+      schema,
+      document: registerApnsAliasMutation,
+      variableValues: { deviceToken: apnsToken(4) },
+      contextValue: context,
+      onError: "NO_PROPAGATE",
+    });
+    assert.equal(result.errors, undefined);
+    assert.deepEqual(await listTargets(tx, account.account.id), [
+      {
+        service: "apns",
+        token: apnsToken(4),
+        sessionId: (await context.session)!.id,
+        apnsEnvironment: "production",
+      },
+    ]);
+  });
+});
+
+test("revokeSession deletes only the revoked session's APNS targets", async () => {
+  await withRollback(async (tx) => {
+    const { kv } = createTestKv();
+    const account = await insertAccountWithActor(tx, {
+      username: "graphqlpushrevoke",
+      name: "GraphQL Push Revoke",
+      email: "graphqlpushrevoke@example.com",
+    });
+    const current = await createSession(kv, {
+      accountId: account.account.id,
+      authenticationMethod: "passkey",
+    });
+    const otherDevice = await createSession(kv, {
+      accountId: account.account.id,
+      authenticationMethod: "passkey",
+    });
+    const third = await createSession(kv, {
+      accountId: account.account.id,
+      authenticationMethod: "passkey",
+    });
+    for (const [seed, sessionId] of [
+      [1, current.id],
+      [2, otherDevice.id],
+      [3, third.id],
+    ] as const) {
+      await registerPushNotificationTarget(
+        tx,
+        account.account.id,
+        { service: "apns", token: apnsToken(seed) },
+        { sessionId },
+      );
+    }
+    await registerPushNotificationTarget(tx, account.account.id, {
+      service: "fcm",
+      token: "fcm-revoke-token",
+    });
+    const context = makeUserContext(tx, account.account, {
+      kv,
+      session: current,
+    });
+
+    const revokeOther = await execute({
+      schema,
+      document: revokeSessionMutation,
+      variableValues: { sessionId: otherDevice.id },
+      contextValue: context,
+      onError: "NO_PROPAGATE",
+    });
+    assert.equal(revokeOther.errors, undefined);
+    assert.deepEqual(toPlainJson(revokeOther.data), {
+      revokeSession: { id: otherDevice.id },
+    });
+    assert.deepEqual(
+      (await listTargets(tx, account.account.id)).map((row) => row.token),
+      [apnsToken(1), apnsToken(3), "fcm-revoke-token"],
+    );
+
+    const revokeOwn = await execute({
+      schema,
+      document: revokeSessionMutation,
+      variableValues: { sessionId: current.id },
+      contextValue: context,
+      onError: "NO_PROPAGATE",
+    });
+    assert.equal(revokeOwn.errors, undefined);
+    assert.deepEqual(
+      (await listTargets(tx, account.account.id)).map((row) => row.token),
+      [apnsToken(3), "fcm-revoke-token"],
+    );
+  });
+});
+
+test("revokeSession leaves push targets alone when the session belongs to another account", async () => {
+  await withRollback(async (tx) => {
+    const { kv } = createTestKv();
+    const owner = await insertAccountWithActor(tx, {
+      username: "graphqlpushrevokeowner",
+      name: "GraphQL Push Revoke Owner",
+      email: "graphqlpushrevokeowner@example.com",
+    });
+    const attacker = await insertAccountWithActor(tx, {
+      username: "graphqlpushrevokeattacker",
+      name: "GraphQL Push Revoke Attacker",
+      email: "graphqlpushrevokeattacker@example.com",
+    });
+    const ownerSession = await createSession(kv, {
+      accountId: owner.account.id,
+      authenticationMethod: "passkey",
+    });
+    await registerPushNotificationTarget(
+      tx,
+      owner.account.id,
+      { service: "apns", token: apnsToken(5) },
+      { sessionId: ownerSession.id },
+    );
+
+    const result = await execute({
+      schema,
+      document: revokeSessionMutation,
+      variableValues: { sessionId: ownerSession.id },
+      contextValue: makeUserContext(tx, attacker.account, { kv }),
+      onError: "NO_PROPAGATE",
+    });
+    assert.equal(result.errors, undefined);
+    assert.deepEqual(toPlainJson(result.data), { revokeSession: null });
+    assert.equal((await listTargets(tx, owner.account.id)).length, 1);
+  });
+});
+
+test("GraphQL authentication deletes APNS targets of invalidated sessions", async () => {
+  await withRollback(async (tx) => {
+    const { kv } = createTestKv();
+    const banned = await insertAccountWithActor(tx, {
+      username: "graphqlpushbanned",
+      name: "GraphQL Push Banned",
+      email: "graphqlpushbanned@example.com",
+    });
+    const organization = await insertAccountWithActor(tx, {
+      username: "graphqlpushorg",
+      name: "GraphQL Push Org",
+      email: "graphqlpushorg@example.com",
+      type: "Organization",
+    });
+    const valid = await insertAccountWithActor(tx, {
+      username: "graphqlpushvalid",
+      name: "GraphQL Push Valid",
+      email: "graphqlpushvalid@example.com",
+    });
+    const bannedSession = await createSession(kv, {
+      accountId: banned.account.id,
+      authenticationMethod: "passkey",
+    });
+    const organizationSession = await createSession(kv, {
+      accountId: organization.account.id,
+      authenticationMethod: "passkey",
+    });
+    const validSession = await createSession(kv, {
+      accountId: valid.account.id,
+      authenticationMethod: "passkey",
+    });
+    const unrelatedSessionId = generateUuidV7();
+    for (const [accountId, seed, sessionId] of [
+      [banned.account.id, 6, bannedSession.id],
+      [banned.account.id, 7, unrelatedSessionId],
+      [organization.account.id, 8, organizationSession.id],
+      [valid.account.id, 9, validSession.id],
+    ] as const) {
+      await registerPushNotificationTarget(
+        tx,
+        accountId,
+        { service: "apns", token: apnsToken(seed) },
+        { sessionId },
+      );
+    }
+    await tx
+      .update(actorTable)
+      .set({
+        suspended: new Date("2026-01-01T00:00:00Z"),
+        suspendedUntil: null,
+      })
+      .where(eq(actorTable.id, banned.actor.id));
+
+    const yoga = createYogaServer();
+    for (const sessionId of [
+      bannedSession.id,
+      organizationSession.id,
+      validSession.id,
+    ]) {
+      const response = await yoga.fetch(
+        new Request("http://localhost/graphql?no-propagate=true", {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${sessionId}`,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({ query: "{ viewer { username } }" }),
+        }),
+        makeGuestContext(tx, { kv }),
+      );
+      assert.equal(response.status, 200);
+      await response.json();
+    }
+
+    assert.deepEqual(
+      (await listTargets(tx, banned.account.id)).map((row) => row.token),
+      [apnsToken(7)],
+    );
+    assert.deepEqual(await listTargets(tx, organization.account.id), []);
+    assert.deepEqual(
+      (await listTargets(tx, valid.account.id)).map((row) => row.token),
+      [apnsToken(9)],
+    );
   });
 });

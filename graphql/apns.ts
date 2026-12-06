@@ -1,9 +1,9 @@
 import {
   MAX_APNS_DEVICE_TOKENS_PER_ACCOUNT,
   normalizeApnsDeviceToken,
-  registerApnsDeviceToken,
   unregisterApnsDeviceToken,
 } from "@hackerspub/models/apns";
+import { registerPushNotificationTarget } from "@hackerspub/models/push";
 import { builder } from "./builder.ts";
 import { InvalidInputError } from "./error.ts";
 import { NotAuthenticatedError } from "./session.ts";
@@ -58,7 +58,10 @@ builder.relayMutationField(
   {
     description:
       "Deprecated APNS-only registration mutation kept for existing iOS " +
-      "clients. New clients should call `registerPushNotificationTarget`.",
+      "clients. New clients should call `registerPushNotificationTarget`. " +
+      "The token is registered for the `PRODUCTION` APNs environment and is " +
+      "removed when the registering session is signed out, revoked, or " +
+      "invalidated.",
     deprecationReason: REGISTER_DEPRECATION_REASON,
     errors: {
       types: [
@@ -72,10 +75,11 @@ builder.relayMutationField(
       if (session == null) throw new NotAuthenticatedError();
       const normalized = normalizeApnsDeviceToken(args.input.deviceToken);
       if (normalized == null) throw new InvalidInputError("deviceToken");
-      const result = await registerApnsDeviceToken(
+      const result = await registerPushNotificationTarget(
         ctx.db,
         session.accountId,
-        normalized,
+        { service: "apns", token: normalized, apnsEnvironment: "production" },
+        { sessionId: session.id },
       );
       if (result == null) {
         throw new RegisterApnsDeviceTokenFailedError();

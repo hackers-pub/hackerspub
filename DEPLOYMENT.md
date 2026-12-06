@@ -872,6 +872,7 @@ awaits the operation and its persistence before acknowledging the task.
 | Daily notification digest                | `5 0 * * *`   | Task; original tick selects the daily period and Monday suppression for weekly subscribers.                                                                                            |
 | Transactional outbox pruning             | `30 3 * * *`  | Task; cutoffs remain tick minus one day for completed events and 30 days for failed delivery events. Dead application tasks remain excluded.                                           |
 | Article-view deduplication pruning       | `45 3 * * *`  | Task; deletes rows whose expiry is at or before the original tick. Repeated deletion is safe.                                                                                          |
+| Session-bound APNs target pruning        | `20 4 * * *`  | Task; deletes APNs targets whose registering session no longer exists in Redis or can no longer authenticate. Repeated deletion is safe.                                               |
 
 `scheduled_worker_dispatch` stores one latest-dispatched watermark per migrated
 job. The watermark and outbox task intent commit in the same transaction.
@@ -1363,3 +1364,47 @@ See [the language-prefilter benchmark](benchmarks/hashtag-language.md) for
 complete-query comparisons, storage/write costs, and migration rollback
 rehearsals. These local measurements are not production lock-duration or
 latency estimates.
+
+
+iOS push notifications (APNs)
+-----------------------------
+
+Notifications are created by the interactive API, the protocol HTTP process
+(for inbound federation activities), and the worker, and each of them sends
+the resulting push notifications directly.  Configure the APNs variables on
+**all three roles**; a role without the four required variables skips APNs
+delivery for the notifications it creates and only logs that once at debug
+level.
+
+| Variable             | Value                                                                                                            |
+| -------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `APNS_TEAM_ID`       | Apple Developer team ID.                                                                                         |
+| `APNS_KEY_ID`        | Key ID of the APNs authentication key (*.p8*).                                                                   |
+| `APNS_SIGNING_KEY`   | PEM contents of the *.p8* key.  In a one-line environment file, escape newlines as `\n`.                         |
+| `APNS_DEFAULT_TOPIC` | Bundle ID of the iOS app: `pub.hackers.HackersPub`.                                                              |
+| `APNS_HOST`          | Optional.  Overrides the host used for production-environment tokens only.  Unset means Apple's production host. |
+
+The *.p8* key must be enabled for both the Sandbox and the Production
+environments.  Each APNs device token records the environment that issued it:
+development builds and the simulator register `SANDBOX` tokens, while App
+Store and TestFlight builds register `PRODUCTION` tokens.  Sandbox tokens are
+always delivered through `api.sandbox.push.apple.com`, whatever `APNS_HOST`
+says, so a debug build can receive notifications from the production server.
+Tokens registered before the `apns_environment` column existed are treated as
+production tokens.
+
+APNs targets are bound to the login session that registered them.  Revoking a
+session, or the API invalidating it (organization sessions, banned accounts,
+and sessions that no longer match the account), deletes that session's APNs
+targets immediately.  Sessions that simply expire from Redis are caught by the
+daily `prune-session-bound-push-targets` worker job (`20 4 * * *` UTC).  FCM
+and Web Push targets are not bound to sessions.
+
+Apply the `apns_session_environment` migration before starting code that
+reads or writes these columns.  It only adds a nullable enum column, a
+nullable session column, and an index, so the previous build keeps working
+against the migrated schema.  During a rolling worker deploy, an older worker
+that claims the new scheduled task dead-letters it as an unknown job name;
+this is harmless because the next daily tick repeats the sweep.  After a
+rollback, the older build sends sandbox tokens to the production host, where
+they fail and are deleted, so debug builds must register again.

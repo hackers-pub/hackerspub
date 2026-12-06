@@ -14,6 +14,7 @@ import {
   verifyAuthentication,
 } from "@hackerspub/models/passkey";
 import { isActorBanned } from "@hackerspub/models/moderation";
+import { deletePushNotificationTargetsForSession } from "@hackerspub/models/push";
 import {
   createSession,
   deleteSession,
@@ -663,8 +664,19 @@ builder.mutationFields((t) => ({
       if (currentSession == null) return null;
       const session = await getSession(ctx.kv, args.sessionId);
       if (session?.accountId !== currentSession.accountId) return null;
-      else if (await deleteSession(ctx.kv, args.sessionId)) return session;
-      return null;
+      else if (!(await deleteSession(ctx.kv, args.sessionId))) return null;
+      // The revoked session may be another device of the same account, so
+      // clean up by the revoked session id rather than the current one.
+      try {
+        await deletePushNotificationTargetsForSession(ctx.db, args.sessionId);
+      } catch (error) {
+        logger.error(
+          "Failed to delete push notification targets of revoked session " +
+            "{sessionId}: {error}",
+          { sessionId: args.sessionId, accountId: session.accountId, error },
+        );
+      }
+      return session;
     },
   }),
 

@@ -2,6 +2,7 @@ import { and, count, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { isSSRFSafeURL } from "ssrfcheck";
 import type { Database } from "./db.ts";
 import {
+  type ApnsEnvironment,
   type NewPushNotificationTarget,
   type PushNotificationService,
   type PushNotificationTarget,
@@ -26,7 +27,22 @@ export interface RegisterPushNotificationTargetInput {
   service: PushNotificationService;
   token?: string | null;
   subscription?: WebPushSubscriptionInput | null;
+  /**
+   * APNs environment that issued `token`.  Defaults to `"production"` for
+   * APNs targets and must be omitted for other services.
+   */
+  apnsEnvironment?: ApnsEnvironment | null;
 }
+
+export interface RegisterPushNotificationTargetOptions {
+  /**
+   * Login session registering the target.  Stored for APNs targets only, so
+   * that ending the session also removes the target.
+   */
+  sessionId?: Uuid | null;
+}
+
+const APNS_ENVIRONMENTS: readonly ApnsEnvironment[] = ["production", "sandbox"];
 
 export interface UnregisterPushNotificationTargetInput {
   service: PushNotificationService;
@@ -158,17 +174,23 @@ function normalizeWebPushSubscription(
 function buildTargetValues(
   accountId: Uuid,
   input: RegisterPushNotificationTargetInput,
+  options: RegisterPushNotificationTargetOptions,
 ): NewPushNotificationTarget | null {
+  if (input.service !== "apns" && input.apnsEnvironment != null) return null;
   switch (input.service) {
     case "apns": {
       const token =
         input.token == null ? null : normalizeApnsDeviceToken(input.token);
       if (token == null) return null;
+      const apnsEnvironment = input.apnsEnvironment ?? "production";
+      if (!APNS_ENVIRONMENTS.includes(apnsEnvironment)) return null;
       return {
         id: generateUuidV7(),
         accountId,
         service: "apns",
         token,
+        sessionId: options.sessionId ?? null,
+        apnsEnvironment,
       };
     }
     case "fcm": {
@@ -252,8 +274,9 @@ export async function registerPushNotificationTarget(
   db: Database,
   accountId: Uuid,
   input: RegisterPushNotificationTargetInput,
+  options: RegisterPushNotificationTargetOptions = {},
 ): Promise<PushNotificationTarget | undefined> {
-  const values = buildTargetValues(accountId, input);
+  const values = buildTargetValues(accountId, input, options);
   if (values == null) return undefined;
 
   return await db.transaction(async (tx) => {
@@ -291,6 +314,8 @@ export async function registerPushNotificationTarget(
           p256dh: values.p256dh ?? null,
           auth: values.auth ?? null,
           expirationTime: values.expirationTime ?? null,
+          sessionId: values.sessionId ?? null,
+          apnsEnvironment: values.apnsEnvironment ?? null,
           updated: sql`CURRENT_TIMESTAMP`,
         },
         targetWhere:
@@ -377,6 +402,28 @@ export async function deleteStalePushNotificationTargets(
         inArray(column, values),
       ),
     );
+}
+
+/**
+ * Deletes the APNs targets registered by a login session.  Call this when the
+ * session ends (sign-out, revocation, or server-side invalidation).  FCM and
+ * Web Push targets are not bound to sessions and are left untouched.
+ * @returns The number of deleted targets.
+ */
+export async function deletePushNotificationTargetsForSession(
+  db: Database,
+  sessionId: Uuid,
+): Promise<number> {
+  const rows = await db
+    .delete(pushNotificationTargetTable)
+    .where(
+      and(
+        eq(pushNotificationTargetTable.service, "apns"),
+        eq(pushNotificationTargetTable.sessionId, sessionId),
+      ),
+    )
+    .returning({ id: pushNotificationTargetTable.id });
+  return rows.length;
 }
 
 export function pushTargetHasToken(

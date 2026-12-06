@@ -7,12 +7,14 @@ import type {
 } from "@hackerspub/models/schema";
 import { isActorBanned } from "@hackerspub/models/moderation";
 import { ensureSuspensionEndingNotification } from "@hackerspub/models/moderation-notification";
+import { deletePushNotificationTargetsForSession } from "@hackerspub/models/push";
 import {
   deleteSession,
   getSession,
   sessionMatchesAccount,
 } from "@hackerspub/models/session";
 import { type Uuid, validateUuid } from "@hackerspub/models/uuid";
+import { getLogger } from "@logtape/logtape";
 import * as Sentry from "@sentry/node";
 import { getCookies } from "@std/http/cookie";
 import { execute } from "graphql";
@@ -36,6 +38,25 @@ import { instrumentRequestWorkExecution } from "./request-work.ts";
 import { useSentry } from "./sentry-plugin.ts";
 
 const sentryEnabled = Boolean(process.env.SENTRY_DSN);
+const logger = getLogger(["hackerspub", "graphql", "server"]);
+
+/** Ends a session that can no longer authenticate, with its APNs targets. */
+async function invalidateSession(
+  db: ServerContext["db"],
+  kv: ServerContext["kv"],
+  sessionId: Uuid,
+): Promise<void> {
+  await deleteSession(kv, sessionId);
+  try {
+    await deletePushNotificationTargetsForSession(db, sessionId);
+  } catch (error) {
+    logger.error(
+      "Failed to delete push notification targets of invalidated session " +
+        "{sessionId}: {error}",
+      { sessionId, error },
+    );
+  }
+}
 
 export function createYogaServer(
   admission = new AnonymousReadController(
@@ -84,7 +105,7 @@ export function createYogaServer(
           else if (account.kind !== "personal") {
             // Organization accounts are controlled through personal member
             // accounts. Any stale direct session must be invalidated.
-            await deleteSession(kv, session.id);
+            await invalidateSession(db, kv, session.id);
             session = undefined;
             account = undefined;
           } else if (
@@ -92,7 +113,7 @@ export function createYogaServer(
             isActorBanned(account.actor)
           ) {
             // A ban invalidates existing sessions, not just new logins.
-            await deleteSession(kv, session.id);
+            await invalidateSession(db, kv, session.id);
             session = undefined;
             account = undefined;
           } else if (

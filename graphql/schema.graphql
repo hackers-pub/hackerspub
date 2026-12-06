@@ -1232,6 +1232,21 @@ type AdminAccountPageInfo {
   startCursor: String
 }
 
+"""
+APNs environment that issued a device token. Apple only accepts a token on the APNs host of the environment that issued it, so iOS clients must report the environment of the build (from the `aps-environment` entitlement) when registering an `APNS` target.
+"""
+enum ApnsEnvironment {
+  """
+  Token issued to an App Store, TestFlight, or other distribution build. Delivered through the production APNs host.
+  """
+  PRODUCTION
+
+  """
+  Token issued to a development build (for example a debug build or the simulator). Delivered through the APNs sandbox host.
+  """
+  SANDBOX
+}
+
 union AppealModerationActionResult = FlagAppeal | InvalidInputError | NotAuthenticatedError | NotAuthorizedError
 
 """
@@ -4487,7 +4502,7 @@ type Mutation {
   regenerateInvitations: RegenerateInvitationsResult!
 
   """
-  Deprecated APNS-only registration mutation kept for existing iOS clients. New clients should call `registerPushNotificationTarget`.
+  Deprecated APNS-only registration mutation kept for existing iOS clients. New clients should call `registerPushNotificationTarget`. The token is registered for the `PRODUCTION` APNs environment and is removed when the registering session is signed out, revoked, or invalidated.
   """
   registerApnsDeviceToken(
     """
@@ -4507,7 +4522,7 @@ type Mutation {
   ): RegisterFcmDeviceTokenResult! @deprecated(reason: "Use `registerPushNotificationTarget` with `service: FCM` instead.")
 
   """
-  Register or refresh a push notification target for the authenticated viewer. `APNS` and `FCM` require `token`; `WEB_PUSH` requires `endpoint`, `p256dh`, and `auth` from the browser `PushSubscription`.
+  Register or refresh a push notification target for the authenticated viewer. `APNS` and `FCM` require `token`; `WEB_PUSH` requires `endpoint`, `p256dh`, and `auth` from the browser `PushSubscription`. `APNS` targets are bound to the session that registers them and are removed when that session is signed out, revoked, or invalidated, so clients should register again after signing in. Registering an existing `APNS` token again rebinds it to the current account and session.
   """
   registerPushNotificationTarget(
     """
@@ -8018,9 +8033,14 @@ type RegisterFcmDeviceTokenPayload {
 union RegisterFcmDeviceTokenResult = InvalidInputError | NotAuthenticatedError | RegisterFcmDeviceTokenFailedError | RegisterFcmDeviceTokenPayload
 
 """
-Register or refresh a push notification target for the authenticated viewer. `APNS` and `FCM` require `token`; `WEB_PUSH` requires `endpoint`, `p256dh`, and `auth` from the browser `PushSubscription`.
+Register or refresh a push notification target for the authenticated viewer. `APNS` and `FCM` require `token`; `WEB_PUSH` requires `endpoint`, `p256dh`, and `auth` from the browser `PushSubscription`. `APNS` targets are bound to the session that registers them and are removed when that session is signed out, revoked, or invalidated, so clients should register again after signing in. Registering an existing `APNS` token again rebinds it to the current account and session.
 """
 input RegisterPushNotificationTargetInput {
+  """
+  APNs environment that issued `token`. Only valid for `APNS`; omitting it means `PRODUCTION`. Debug and simulator builds must send `SANDBOX`, otherwise delivery fails and the token is discarded. Supplying it for `FCM` or `WEB_PUSH` returns an `InvalidInputError` for `apnsEnvironment`.
+  """
+  apnsEnvironment: ApnsEnvironment
+
   """URL-safe Base64 `auth` secret from `PushSubscription`."""
   auth: String
 

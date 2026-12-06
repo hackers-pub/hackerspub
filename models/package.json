@@ -61,6 +61,7 @@
     "./profile-interactions": "./profile-interactions.ts",
     "./push": "./push.ts",
     "./push-notification": "./push-notification.ts",
+    "./push-session": "./push-session.ts",
     "./question": "./question.ts",
     "./reaction": "./reaction.ts",
     "./relations": "./relations.ts",

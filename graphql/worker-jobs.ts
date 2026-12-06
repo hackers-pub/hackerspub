@@ -11,6 +11,7 @@ import {
 } from "@hackerspub/models/news";
 import { pruneOutboxEvents } from "@hackerspub/models/outbox";
 import { notifyEndedPolls } from "@hackerspub/models/poll";
+import { prunePushNotificationTargetsForEndedSessions } from "@hackerspub/models/push-session";
 import type { Database } from "@hackerspub/models/db";
 import type { ContextData } from "@hackerspub/models/context";
 import type { Transport } from "@upyo/core";
@@ -66,6 +67,10 @@ export const WORKER_JOB_SCHEDULES = {
     name: "distribute-invitations",
     schedule: "15 0 * * 1,4",
   },
+  pruneSessionBoundPushTargets: {
+    name: "prune-session-bound-push-targets",
+    schedule: "20 4 * * *",
+  },
 } as const satisfies Record<string, WorkerJobSchedule>;
 
 export interface WorkerJobResources {
@@ -87,6 +92,7 @@ export interface WorkerJobOperations {
   readonly pruneExpiredArticleViewDeduplications: typeof pruneExpiredArticleViewDeduplications;
   readonly regenerateInvitations: typeof regenerateInvitations;
   readonly getInvitationAutoDistributionEnabled: typeof getInvitationAutoDistributionEnabled;
+  readonly prunePushNotificationTargetsForEndedSessions: typeof prunePushNotificationTargetsForEndedSessions;
 }
 
 export interface WorkerJobOptions {
@@ -108,6 +114,7 @@ const defaultOperations: WorkerJobOperations = {
   pruneExpiredArticleViewDeduplications,
   regenerateInvitations,
   getInvitationAutoDistributionEnabled,
+  prunePushNotificationTargetsForEndedSessions,
 };
 
 const newsLogger = getLogger(["hackerspub", "graphql", "news"]);
@@ -132,6 +139,7 @@ const invitationLogger = getLogger([
   "graphql",
   "invitation-distribution",
 ]);
+const pushLogger = getLogger(["hackerspub", "graphql", "push"]);
 const schedulerLogger = getLogger([
   "hackerspub",
   "graphql",
@@ -388,6 +396,25 @@ export function createWorkerJobs(
             amount: result.accountsAffected,
             accountsAffected: result.accountsAffected,
           },
+        );
+      },
+    },
+    {
+      ...WORKER_JOB_SCHEDULES.pruneSessionBoundPushTargets,
+      async run() {
+        if (kv == null) {
+          pushLogger.warn(
+            "Skipping session-bound push target pruning; no session store " +
+              "is configured.",
+          );
+          return;
+        }
+        const { scanned, deleted } =
+          await operations.prunePushNotificationTargetsForEndedSessions(db, kv);
+        pushLogger.debug(
+          "Session-bound push target sweep removed {deleted} of {scanned} " +
+            "target(s).",
+          { deleted, scanned },
         );
       },
     },
