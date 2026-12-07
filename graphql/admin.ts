@@ -16,8 +16,10 @@ import {
   followingTable,
   postTable,
 } from "@hackerspub/models/schema";
+import { feedRefillTask } from "@hackerspub/models/tasks";
 import { type Uuid, validateUuid } from "@hackerspub/models/uuid";
 import {
+  encodeGlobalID,
   resolveCursorConnection,
   type ResolveCursorConnectionArgs,
 } from "@pothos/plugin-relay";
@@ -1112,6 +1114,73 @@ builder.mutationField("deleteOrphanMedia", (t) =>
         failedStorageDeletes: result.failedDiskDeletes,
         status,
       };
+    },
+  }),
+);
+
+const RequestFeedRefillInput = builder.inputType("RequestFeedRefillInput", {
+  description: "Selects the local account whose home feed should be filled.",
+  fields: (t) => ({
+    accountId: t.globalID({
+      for: Account,
+      required: true,
+      description: "The global `Account` ID from the moderator's account list.",
+    }),
+  }),
+});
+
+const RequestFeedRefillPayload = builder.simpleObject(
+  "RequestFeedRefillPayload",
+  {
+    description:
+      "Confirms that the worker has been asked to fill the feed asynchronously.",
+    fields: (t) => ({
+      accountId: t.field({
+        type: "ID",
+        description: "The global `Account` ID whose refill was queued.",
+      }),
+    }),
+  },
+);
+
+builder.mutationField("requestFeedRefill", (t) =>
+  t.field({
+    type: RequestFeedRefillPayload,
+    description:
+      "Queues a moderator-only refill for one home feed. The worker considers up to " +
+      "100 recent accepted follows and adds up to 200 cached posts.",
+    args: {
+      input: t.arg({
+        type: RequestFeedRefillInput,
+        required: true,
+        description: "The account to enqueue without waiting for the worker.",
+      }),
+    },
+    errors: {
+      types: [NotAuthenticatedError, NotAuthorizedError, InvalidInputError],
+      union: {
+        description:
+          "Whether a moderator's account-level refill request was accepted for background processing.",
+      },
+    },
+    async resolve(_root, args, ctx) {
+      if (ctx.session == null) throw new NotAuthenticatedError();
+      if (!ctx.account?.moderator) throw new NotAuthorizedError();
+      const { id, typename } = args.input.accountId;
+      if (typename !== "Account" || !validateUuid(id)) {
+        throw new InvalidInputError("accountId");
+      }
+      const account = await ctx.db.query.accountTable.findFirst({
+        columns: { id: true },
+        where: { id },
+      });
+      if (account == null) throw new InvalidInputError("accountId");
+      await ctx.fedCtx.enqueueTask(
+        feedRefillTask,
+        { source: "moderator", accountId: account.id },
+        { orderingKey: `feed-refill:moderator:${account.id}` },
+      );
+      return { accountId: encodeGlobalID("Account", account.id) };
     },
   }),
 );

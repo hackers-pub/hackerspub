@@ -598,7 +598,7 @@ msgstr "수락"
 msgid "Accepting…"
 msgstr "수락 중…"
 
-#: src/components/admin/AdminAccountsTable.tsx:303
+#: src/components/admin/AdminAccountsTable.tsx:304
 #: src/components/AppSidebar.tsx:835
 #: src/components/SettingsTabs.tsx:106
 msgid "Account"
@@ -616,7 +616,7 @@ msgstr "계정 삭제를 사용할 수 없습니다"
 msgid "Account handle"
 msgstr "계정 핸들"
 
-#: src/components/admin/AdminAccountsTable.tsx:271
+#: src/components/admin/AdminAccountsTable.tsx:272
 msgid "Account kind"
 msgstr "계정 종류"
 
@@ -660,7 +660,7 @@ msgstr "조치 분포"
 msgid "Action recorded"
 msgstr "조치가 기록되었습니다"
 
-#: src/components/admin/AdminAccountsTable.tsx:370
+#: src/components/admin/AdminAccountsTable.tsx:371
 #: src/components/LanguageList.tsx:64
 #: src/components/LanguageList.tsx:195
 msgid "Actions"
@@ -734,6 +734,10 @@ msgstr "추가 중…"
 msgid "Additional context (optional)"
 msgstr "추가 설명 (선택)"
 
+#: src/components/admin/RefillFeedButton.tsx:58
+msgid "Adds up to 200 posts from the 100 most recently followed accounts."
+msgstr "최근에 팔로한 계정 100개의 콘텐츠를 최대 200개 추가합니다."
+
 #: src/components/AppSidebar.tsx:991
 msgid "Admin"
 msgstr "관리"
@@ -780,7 +784,7 @@ msgstr "AI 보조 번역, 작성자 검토"
 msgid "All"
 msgstr "전체"
 
-#: src/components/admin/AdminAccountsTable.tsx:144
+#: src/components/admin/AdminAccountsTable.tsx:145
 msgid "All accounts"
 msgstr "모든 계정"
 
@@ -1354,7 +1358,7 @@ msgstr "푸시 알림에 콘텐츠 발췌문을 포함할지 선택하세요. �
 msgid "Choose your preferred language for the verification email."
 msgstr "인증 이메일의 언어를 선택해 주세요."
 
-#: src/components/admin/AdminAccountsTable.tsx:291
+#: src/components/admin/AdminAccountsTable.tsx:292
 #: src/routes/(root)/admin/news.tsx:862
 msgid "Clear"
 msgstr "지우기"
@@ -1524,6 +1528,11 @@ msgstr "조직에서 탈퇴할 수 없습니다"
 msgid "Could not load profile."
 msgstr "프로필을 불러올 수 없습니다."
 
+#: src/components/admin/RefillFeedButton.tsx:48
+#: src/components/admin/RefillFeedButton.tsx:52
+msgid "Could not queue the feed refill. Try again."
+msgstr "피드 채우기를 예약하지 못했습니다. 다시 시도해 주세요."
+
 #: src/components/admin/ModerationActionForm.tsx:211
 #: src/components/admin/ModerationActionForm.tsx:218
 #: src/components/admin/ModerationActionForm.tsx:225
@@ -1627,7 +1636,7 @@ msgstr "설문 만들기"
 msgid "Create shareable invitation links. Each link can be used multiple times until the invitation count runs out or the link expires."
 msgstr "공유 가능한 초대 링크를 생성합니다. 각 링크는 초대 횟수가 소진되거나 유효기간이 만료될 때까지 여러 번 사용할 수 있습니다."
 
-#: src/components/admin/AdminAccountsTable.tsx:366
+#: src/components/admin/AdminAccountsTable.tsx:367
 msgid "Created"
 msgstr "가입일"
 
@@ -2269,7 +2278,7 @@ msgstr "대체 텍스트 생성에 실패했습니다"
 msgid "Failed to grant invitations."
 msgstr "초대장을 지급하지 못했습니다."
 
-#: src/components/admin/AdminAccountsTable.tsx:488
+#: src/components/admin/AdminAccountsTable.tsx:495
 msgid "Failed to load more accounts; click to retry"
 msgstr "계정을 더 불러오지 못했습니다. 클릭하여 다시 시도"
 
@@ -2632,7 +2641,7 @@ msgstr "내 계정으로 팔로하기"
 msgid "Follower removed"
 msgstr "팔로워를 삭제했습니다"
 
-#: src/components/admin/AdminAccountsTable.tsx:318
+#: src/components/admin/AdminAccountsTable.tsx:319
 msgid "Followers"
 msgstr "팔로워"
 
@@ -2647,7 +2656,7 @@ msgstr "팔로워만 인용 가능"
 msgid "Followers only"
 msgstr "팔로워만"
 
-#: src/components/admin/AdminAccountsTable.tsx:309
+#: src/components/admin/AdminAccountsTable.tsx:310
 msgid "Following"
 msgstr "팔로잉"
 
@@ -2946,6 +2955,10 @@ msgstr "원문 변경 사항 숨기기"
 #~ msgid "Home"
 #~ msgstr "홈"
 
+#: src/components/admin/RefillFeedButton.tsx:36
+msgid "Home feed refill queued."
+msgstr "피드 채우기를 예약했습니다."
+
 #: src/routes/(root)/sign/up/[token].tsx:484
 msgid "I have read and agree to the Code of conduct."
 msgstr "Hackers' Pub의 행동 강령을 읽고 동의합니다."
@@ -3081,7 +3094,7 @@ msgstr "초대 족보"
 msgid "Invitations"
 msgstr "초대"
 
-#: src/components/admin/AdminAccountsTable.tsx:336
+#: src/components/admin/AdminAccountsTable.tsx:337
 msgid "Invitations left"
 msgstr "남은 초대장"
 
@@ -3107,11 +3120,11 @@ msgstr "구성원 초대"
 msgid "Invite members and choose who can manage this organization."
 msgstr "구성원을 초대하고 이 조직을 관리할 사람을 선택합니다."
 
-#: src/components/admin/AdminAccountsTable.tsx:348
+#: src/components/admin/AdminAccountsTable.tsx:349
 msgid "Invited"
 msgstr "초대한 수"
 
-#: src/components/admin/AdminAccountsTable.tsx:341
+#: src/components/admin/AdminAccountsTable.tsx:342
 msgid "Invited by"
 msgstr "초대한 사람"
 
@@ -3201,7 +3214,7 @@ msgstr "언어"
 msgid "Last active"
 msgstr "마지막 활동"
 
-#: src/components/admin/AdminAccountsTable.tsx:357
+#: src/components/admin/AdminAccountsTable.tsx:358
 msgid "Last activity"
 msgstr "마지막 활동"
 
@@ -3303,7 +3316,7 @@ msgstr "LLM 매칭 괴리율"
 msgid "Load more"
 msgstr "더 보기"
 
-#: src/components/admin/AdminAccountsTable.tsx:491
+#: src/components/admin/AdminAccountsTable.tsx:498
 msgid "Load more accounts"
 msgstr "계정 더 불러오기"
 
@@ -3383,7 +3396,7 @@ msgstr "초고 불러오는 중…"
 msgid "Loading members…"
 msgstr "구성원 불러오는 중…"
 
-#: src/components/admin/AdminAccountsTable.tsx:485
+#: src/components/admin/AdminAccountsTable.tsx:492
 msgid "Loading more accounts…"
 msgstr "계정을 더 불러오는 중…"
 
@@ -4142,7 +4155,7 @@ msgstr "또는"
 msgid "Or enter the code from the email"
 msgstr "또는 이메일의 코드를 입력하세요"
 
-#: src/components/admin/AdminAccountsTable.tsx:142
+#: src/components/admin/AdminAccountsTable.tsx:143
 msgid "Organization accounts"
 msgstr "조직 계정"
 
@@ -4302,7 +4315,7 @@ msgstr "개인"
 #~ msgid "Personal account"
 #~ msgstr "개인 계정"
 
-#: src/components/admin/AdminAccountsTable.tsx:140
+#: src/components/admin/AdminAccountsTable.tsx:141
 msgid "Personal accounts"
 msgstr "개인 계정"
 
@@ -4431,7 +4444,7 @@ msgstr "콘텐츠를 고정했습니다"
 msgid "Post unpinned"
 msgstr "콘텐츠 고정을 해제했습니다"
 
-#: src/components/admin/AdminAccountsTable.tsx:327
+#: src/components/admin/AdminAccountsTable.tsx:328
 #: src/components/ProfileTabs.tsx:57
 msgid "Posts"
 msgstr "콘텐츠"
@@ -4771,6 +4784,15 @@ msgstr "경감됨"
 #: src/routes/(root)/[handle]/[idOrYear]/[slug]/analytics.tsx:489
 msgid "Referrers"
 msgstr "유입 경로"
+
+#: src/components/admin/RefillFeedButton.tsx:71
+msgid "Refill home feed"
+msgstr "홈 피드 채우기"
+
+#. placeholder {0}: props.username
+#: src/components/admin/RefillFeedButton.tsx:67
+msgid "Refill home feed for @{0}"
+msgstr "@{0}의 홈 피드 채우기"
 
 #: src/components/AdminTabs.tsx:61
 #: src/routes/(root)/admin/refresh.tsx:374
@@ -5210,7 +5232,7 @@ msgstr "로컬에 저장했습니다"
 msgid "Saving…"
 msgstr "저장 중…"
 
-#: src/components/admin/AdminAccountsTable.tsx:280
+#: src/components/admin/AdminAccountsTable.tsx:281
 #: src/components/AppSidebar.tsx:449
 #: src/components/SearchForm.tsx:67
 #: src/components/SearchForm.tsx:84
@@ -5222,7 +5244,7 @@ msgstr "검색"
 msgid "Search a language…"
 msgstr "언어 검색…"
 
-#: src/components/admin/AdminAccountsTable.tsx:247
+#: src/components/admin/AdminAccountsTable.tsx:248
 msgid "Search accounts"
 msgstr "계정 검색"
 
@@ -5230,7 +5252,7 @@ msgstr "계정 검색"
 msgid "Search by handle or display name"
 msgstr "핸들 또는 표시 이름으로 검색"
 
-#: src/components/admin/AdminAccountsTable.tsx:255
+#: src/components/admin/AdminAccountsTable.tsx:256
 msgid "Search by name or username…"
 msgstr "이름 또는 아이디로 검색…"
 
@@ -5727,6 +5749,7 @@ msgid "Thank you. The moderation team will review your report."
 msgstr "감사합니다. 모더레이션 팀이 신고를 검토할 예정입니다."
 
 #: src/components/admin/GrantInvitationsDialog.tsx:126
+#: src/components/admin/RefillFeedButton.tsx:45
 msgid "That account could not be found."
 msgstr "해당 계정을 찾을 수 없습니다."
 
@@ -6298,7 +6321,7 @@ msgid "Total reports"
 msgstr "총 신고"
 
 #. placeholder {0}: formatNumber(conn.totalCount)
-#: src/components/admin/AdminAccountsTable.tsx:297
+#: src/components/admin/AdminAccountsTable.tsx:298
 msgid "Total: {0}"
 msgstr "전체: {0}"
 
@@ -6883,6 +6906,10 @@ msgstr "이 사용자를 차단했습니다. 이 사용자는 회원님을 팔�
 msgid "You are not authorized to grant invitations."
 msgstr "초대장을 지급할 권한이 없습니다."
 
+#: src/components/admin/RefillFeedButton.tsx:42
+msgid "You are not authorized to refill home feeds."
+msgstr "홈 피드를 채울 권한이 없습니다."
+
 #. placeholder {0}: result.organization.username
 #: src/routes/(root)/[handle]/org-conversions/[requestId].tsx:171
 msgid "You are now an admin of {0}."
@@ -7211,6 +7238,7 @@ msgid "Your profile, posts, drafts, follows, settings, and login credentials wil
 msgstr "프로필, 콘텐츠, 초고, 팔로, 설정, 로그인 인증 정보가 삭제됩니다. 현재 아이디는 계속 예약됩니다."
 
 #: src/components/admin/GrantInvitationsDialog.tsx:129
+#: src/components/admin/RefillFeedButton.tsx:39
 msgid "Your session expired. Sign in again to continue."
 msgstr "세션이 만료되었습니다. 계속하려면 다시 로그인하세요."
 

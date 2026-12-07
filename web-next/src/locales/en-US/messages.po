@@ -598,7 +598,7 @@ msgstr "Accepted"
 msgid "Accepting…"
 msgstr "Accepting…"
 
-#: src/components/admin/AdminAccountsTable.tsx:303
+#: src/components/admin/AdminAccountsTable.tsx:304
 #: src/components/AppSidebar.tsx:835
 #: src/components/SettingsTabs.tsx:106
 msgid "Account"
@@ -616,7 +616,7 @@ msgstr "Account deletion is unavailable"
 msgid "Account handle"
 msgstr "Account handle"
 
-#: src/components/admin/AdminAccountsTable.tsx:271
+#: src/components/admin/AdminAccountsTable.tsx:272
 msgid "Account kind"
 msgstr "Account kind"
 
@@ -660,7 +660,7 @@ msgstr "Action distribution"
 msgid "Action recorded"
 msgstr "Action recorded"
 
-#: src/components/admin/AdminAccountsTable.tsx:370
+#: src/components/admin/AdminAccountsTable.tsx:371
 #: src/components/LanguageList.tsx:64
 #: src/components/LanguageList.tsx:195
 msgid "Actions"
@@ -734,6 +734,10 @@ msgstr "Adding…"
 msgid "Additional context (optional)"
 msgstr "Additional context (optional)"
 
+#: src/components/admin/RefillFeedButton.tsx:58
+msgid "Adds up to 200 posts from the 100 most recently followed accounts."
+msgstr "Adds up to 200 posts from the 100 most recently followed accounts."
+
 #: src/components/AppSidebar.tsx:991
 msgid "Admin"
 msgstr "Admin"
@@ -780,7 +784,7 @@ msgstr "AI-assisted translation, reviewed by the author"
 msgid "All"
 msgstr "All"
 
-#: src/components/admin/AdminAccountsTable.tsx:144
+#: src/components/admin/AdminAccountsTable.tsx:145
 msgid "All accounts"
 msgstr "All accounts"
 
@@ -1354,7 +1358,7 @@ msgstr "Choose whether push notifications may include post excerpts. Generic not
 msgid "Choose your preferred language for the verification email."
 msgstr "Choose your preferred language for the verification email."
 
-#: src/components/admin/AdminAccountsTable.tsx:291
+#: src/components/admin/AdminAccountsTable.tsx:292
 #: src/routes/(root)/admin/news.tsx:862
 msgid "Clear"
 msgstr "Clear"
@@ -1524,6 +1528,11 @@ msgstr "Could not leave organization"
 msgid "Could not load profile."
 msgstr "Could not load profile."
 
+#: src/components/admin/RefillFeedButton.tsx:48
+#: src/components/admin/RefillFeedButton.tsx:52
+msgid "Could not queue the feed refill. Try again."
+msgstr "Could not queue the feed refill. Try again."
+
 #: src/components/admin/ModerationActionForm.tsx:211
 #: src/components/admin/ModerationActionForm.tsx:218
 #: src/components/admin/ModerationActionForm.tsx:225
@@ -1627,7 +1636,7 @@ msgstr "Create poll"
 msgid "Create shareable invitation links. Each link can be used multiple times until the invitation count runs out or the link expires."
 msgstr "Create shareable invitation links. Each link can be used multiple times until the invitation count runs out or the link expires."
 
-#: src/components/admin/AdminAccountsTable.tsx:366
+#: src/components/admin/AdminAccountsTable.tsx:367
 msgid "Created"
 msgstr "Created"
 
@@ -2273,7 +2282,7 @@ msgstr "Failed to generate alt text"
 msgid "Failed to grant invitations."
 msgstr "Failed to grant invitations."
 
-#: src/components/admin/AdminAccountsTable.tsx:488
+#: src/components/admin/AdminAccountsTable.tsx:495
 msgid "Failed to load more accounts; click to retry"
 msgstr "Failed to load more accounts; click to retry"
 
@@ -2636,7 +2645,7 @@ msgstr "Follow from your account"
 msgid "Follower removed"
 msgstr "Follower removed"
 
-#: src/components/admin/AdminAccountsTable.tsx:318
+#: src/components/admin/AdminAccountsTable.tsx:319
 msgid "Followers"
 msgstr "Followers"
 
@@ -2651,7 +2660,7 @@ msgstr "Followers can quote"
 msgid "Followers only"
 msgstr "Followers only"
 
-#: src/components/admin/AdminAccountsTable.tsx:309
+#: src/components/admin/AdminAccountsTable.tsx:310
 msgid "Following"
 msgstr "Following"
 
@@ -2950,6 +2959,10 @@ msgstr "Hide source changes"
 #~ msgid "Home"
 #~ msgstr "Home"
 
+#: src/components/admin/RefillFeedButton.tsx:36
+msgid "Home feed refill queued."
+msgstr "Home feed refill queued."
+
 #: src/routes/(root)/sign/up/[token].tsx:484
 msgid "I have read and agree to the Code of conduct."
 msgstr "I have read and agree to the Code of conduct."
@@ -3085,7 +3098,7 @@ msgstr "Invitation tree"
 msgid "Invitations"
 msgstr "Invitations"
 
-#: src/components/admin/AdminAccountsTable.tsx:336
+#: src/components/admin/AdminAccountsTable.tsx:337
 msgid "Invitations left"
 msgstr "Invitations left"
 
@@ -3111,11 +3124,11 @@ msgstr "Invite member"
 msgid "Invite members and choose who can manage this organization."
 msgstr "Invite members and choose who can manage this organization."
 
-#: src/components/admin/AdminAccountsTable.tsx:348
+#: src/components/admin/AdminAccountsTable.tsx:349
 msgid "Invited"
 msgstr "Invited"
 
-#: src/components/admin/AdminAccountsTable.tsx:341
+#: src/components/admin/AdminAccountsTable.tsx:342
 msgid "Invited by"
 msgstr "Invited by"
 
@@ -3205,7 +3218,7 @@ msgstr "Languages"
 msgid "Last active"
 msgstr "Last active"
 
-#: src/components/admin/AdminAccountsTable.tsx:357
+#: src/components/admin/AdminAccountsTable.tsx:358
 msgid "Last activity"
 msgstr "Last activity"
 
@@ -3307,7 +3320,7 @@ msgstr "LLM matching divergence"
 msgid "Load more"
 msgstr "Load more"
 
-#: src/components/admin/AdminAccountsTable.tsx:491
+#: src/components/admin/AdminAccountsTable.tsx:498
 msgid "Load more accounts"
 msgstr "Load more accounts"
 
@@ -3387,7 +3400,7 @@ msgstr "Loading draft…"
 msgid "Loading members…"
 msgstr "Loading members…"
 
-#: src/components/admin/AdminAccountsTable.tsx:485
+#: src/components/admin/AdminAccountsTable.tsx:492
 msgid "Loading more accounts…"
 msgstr "Loading more accounts…"
 
@@ -4146,7 +4159,7 @@ msgstr "Or"
 msgid "Or enter the code from the email"
 msgstr "Or enter the code from the email"
 
-#: src/components/admin/AdminAccountsTable.tsx:142
+#: src/components/admin/AdminAccountsTable.tsx:143
 msgid "Organization accounts"
 msgstr "Organization accounts"
 
@@ -4306,7 +4319,7 @@ msgstr "Personal"
 #~ msgid "Personal account"
 #~ msgstr "Personal account"
 
-#: src/components/admin/AdminAccountsTable.tsx:140
+#: src/components/admin/AdminAccountsTable.tsx:141
 msgid "Personal accounts"
 msgstr "Personal accounts"
 
@@ -4435,7 +4448,7 @@ msgstr "Post pinned"
 msgid "Post unpinned"
 msgstr "Post unpinned"
 
-#: src/components/admin/AdminAccountsTable.tsx:327
+#: src/components/admin/AdminAccountsTable.tsx:328
 #: src/components/ProfileTabs.tsx:57
 msgid "Posts"
 msgstr "Posts"
@@ -4775,6 +4788,15 @@ msgstr "Reduced"
 #: src/routes/(root)/[handle]/[idOrYear]/[slug]/analytics.tsx:489
 msgid "Referrers"
 msgstr "Referrers"
+
+#: src/components/admin/RefillFeedButton.tsx:71
+msgid "Refill home feed"
+msgstr "Refill home feed"
+
+#. placeholder {0}: props.username
+#: src/components/admin/RefillFeedButton.tsx:67
+msgid "Refill home feed for @{0}"
+msgstr "Refill home feed for @{0}"
 
 #: src/components/AdminTabs.tsx:61
 #: src/routes/(root)/admin/refresh.tsx:374
@@ -5214,7 +5236,7 @@ msgstr "Saved locally"
 msgid "Saving…"
 msgstr "Saving…"
 
-#: src/components/admin/AdminAccountsTable.tsx:280
+#: src/components/admin/AdminAccountsTable.tsx:281
 #: src/components/AppSidebar.tsx:449
 #: src/components/SearchForm.tsx:67
 #: src/components/SearchForm.tsx:84
@@ -5226,7 +5248,7 @@ msgstr "Search"
 msgid "Search a language…"
 msgstr "Search a language…"
 
-#: src/components/admin/AdminAccountsTable.tsx:247
+#: src/components/admin/AdminAccountsTable.tsx:248
 msgid "Search accounts"
 msgstr "Search accounts"
 
@@ -5234,7 +5256,7 @@ msgstr "Search accounts"
 msgid "Search by handle or display name"
 msgstr "Search by handle or display name"
 
-#: src/components/admin/AdminAccountsTable.tsx:255
+#: src/components/admin/AdminAccountsTable.tsx:256
 msgid "Search by name or username…"
 msgstr "Search by name or username…"
 
@@ -5731,6 +5753,7 @@ msgid "Thank you. The moderation team will review your report."
 msgstr "Thank you. The moderation team will review your report."
 
 #: src/components/admin/GrantInvitationsDialog.tsx:126
+#: src/components/admin/RefillFeedButton.tsx:45
 msgid "That account could not be found."
 msgstr "That account could not be found."
 
@@ -6302,7 +6325,7 @@ msgid "Total reports"
 msgstr "Total reports"
 
 #. placeholder {0}: formatNumber(conn.totalCount)
-#: src/components/admin/AdminAccountsTable.tsx:297
+#: src/components/admin/AdminAccountsTable.tsx:298
 msgid "Total: {0}"
 msgstr "Total: {0}"
 
@@ -6887,6 +6910,10 @@ msgstr "You are blocking this user. They can't follow you or see your posts."
 msgid "You are not authorized to grant invitations."
 msgstr "You are not authorized to grant invitations."
 
+#: src/components/admin/RefillFeedButton.tsx:42
+msgid "You are not authorized to refill home feeds."
+msgstr "You are not authorized to refill home feeds."
+
 #. placeholder {0}: result.organization.username
 #: src/routes/(root)/[handle]/org-conversions/[requestId].tsx:171
 msgid "You are now an admin of {0}."
@@ -7215,6 +7242,7 @@ msgid "Your profile, posts, drafts, follows, settings, and login credentials wil
 msgstr "Your profile, posts, drafts, follows, settings, and login credentials will be removed. Your current username will remain reserved."
 
 #: src/components/admin/GrantInvitationsDialog.tsx:129
+#: src/components/admin/RefillFeedButton.tsx:39
 msgid "Your session expired. Sign in again to continue."
 msgstr "Your session expired. Sign in again to continue."
 

@@ -598,7 +598,7 @@ msgstr "已接受"
 msgid "Accepting…"
 msgstr "正在接受…"
 
-#: src/components/admin/AdminAccountsTable.tsx:303
+#: src/components/admin/AdminAccountsTable.tsx:304
 #: src/components/AppSidebar.tsx:835
 #: src/components/SettingsTabs.tsx:106
 msgid "Account"
@@ -616,7 +616,7 @@ msgstr "帳戶刪除功能無法使用"
 msgid "Account handle"
 msgstr "帳號使用者名稱"
 
-#: src/components/admin/AdminAccountsTable.tsx:271
+#: src/components/admin/AdminAccountsTable.tsx:272
 msgid "Account kind"
 msgstr "帳戶類型"
 
@@ -660,7 +660,7 @@ msgstr "處理分布"
 msgid "Action recorded"
 msgstr "已記錄處置"
 
-#: src/components/admin/AdminAccountsTable.tsx:370
+#: src/components/admin/AdminAccountsTable.tsx:371
 #: src/components/LanguageList.tsx:64
 #: src/components/LanguageList.tsx:195
 msgid "Actions"
@@ -734,6 +734,10 @@ msgstr "新增中…"
 msgid "Additional context (optional)"
 msgstr "補充說明（選填）"
 
+#: src/components/admin/RefillFeedButton.tsx:58
+msgid "Adds up to 200 posts from the 100 most recently followed accounts."
+msgstr "從最近關注的 100 個帳號中新增最多 200 則內容。"
+
 #: src/components/AppSidebar.tsx:991
 msgid "Admin"
 msgstr "管理"
@@ -780,7 +784,7 @@ msgstr "AI 輔助翻譯，由作者審核"
 msgid "All"
 msgstr "全部"
 
-#: src/components/admin/AdminAccountsTable.tsx:144
+#: src/components/admin/AdminAccountsTable.tsx:145
 msgid "All accounts"
 msgstr "全部帳戶"
 
@@ -1354,7 +1358,7 @@ msgstr "選擇推播通知是否可以包含內容摘要。隱藏預覽時會使
 msgid "Choose your preferred language for the verification email."
 msgstr "請選擇驗證信件的語言。"
 
-#: src/components/admin/AdminAccountsTable.tsx:291
+#: src/components/admin/AdminAccountsTable.tsx:292
 #: src/routes/(root)/admin/news.tsx:862
 msgid "Clear"
 msgstr "清除"
@@ -1524,6 +1528,11 @@ msgstr "無法離開組織"
 msgid "Could not load profile."
 msgstr "無法載入個人資料。"
 
+#: src/components/admin/RefillFeedButton.tsx:48
+#: src/components/admin/RefillFeedButton.tsx:52
+msgid "Could not queue the feed refill. Try again."
+msgstr "無法將首頁動態補充請求加入佇列。請再試一次。"
+
 #: src/components/admin/ModerationActionForm.tsx:211
 #: src/components/admin/ModerationActionForm.tsx:218
 #: src/components/admin/ModerationActionForm.tsx:225
@@ -1627,7 +1636,7 @@ msgstr "建立投票調查"
 msgid "Create shareable invitation links. Each link can be used multiple times until the invitation count runs out or the link expires."
 msgstr "建立可共享的邀請連結。每個連結可多次使用，直到邀請次數用完或連結過期。"
 
-#: src/components/admin/AdminAccountsTable.tsx:366
+#: src/components/admin/AdminAccountsTable.tsx:367
 msgid "Created"
 msgstr "建立時間"
 
@@ -2269,7 +2278,7 @@ msgstr "替代文字生成失敗"
 msgid "Failed to grant invitations."
 msgstr "無法發放邀請。"
 
-#: src/components/admin/AdminAccountsTable.tsx:488
+#: src/components/admin/AdminAccountsTable.tsx:495
 msgid "Failed to load more accounts; click to retry"
 msgstr "無法載入更多帳號；點擊以重試"
 
@@ -2632,7 +2641,7 @@ msgstr "從你的帳戶關注"
 msgid "Follower removed"
 msgstr "已移除粉絲"
 
-#: src/components/admin/AdminAccountsTable.tsx:318
+#: src/components/admin/AdminAccountsTable.tsx:319
 msgid "Followers"
 msgstr "粉絲"
 
@@ -2647,7 +2656,7 @@ msgstr "粉絲可以引用"
 msgid "Followers only"
 msgstr "只粉絲可見"
 
-#: src/components/admin/AdminAccountsTable.tsx:309
+#: src/components/admin/AdminAccountsTable.tsx:310
 msgid "Following"
 msgstr "關注"
 
@@ -2946,6 +2955,10 @@ msgstr "隱藏原文變更"
 #~ msgid "Home"
 #~ msgstr "首頁"
 
+#: src/components/admin/RefillFeedButton.tsx:36
+msgid "Home feed refill queued."
+msgstr "首頁動態補充請求已加入佇列。"
+
 #: src/routes/(root)/sign/up/[token].tsx:484
 msgid "I have read and agree to the Code of conduct."
 msgstr "我同意 Hackers' Pub 的行為準則。"
@@ -3081,7 +3094,7 @@ msgstr "邀請樹"
 msgid "Invitations"
 msgstr "邀請"
 
-#: src/components/admin/AdminAccountsTable.tsx:336
+#: src/components/admin/AdminAccountsTable.tsx:337
 msgid "Invitations left"
 msgstr "剩餘邀請"
 
@@ -3107,11 +3120,11 @@ msgstr "邀請成員"
 msgid "Invite members and choose who can manage this organization."
 msgstr "邀請成員並選擇誰可以管理此組織。"
 
-#: src/components/admin/AdminAccountsTable.tsx:348
+#: src/components/admin/AdminAccountsTable.tsx:349
 msgid "Invited"
 msgstr "已邀請"
 
-#: src/components/admin/AdminAccountsTable.tsx:341
+#: src/components/admin/AdminAccountsTable.tsx:342
 msgid "Invited by"
 msgstr "邀請人"
 
@@ -3201,7 +3214,7 @@ msgstr "語言"
 msgid "Last active"
 msgstr "最近活動"
 
-#: src/components/admin/AdminAccountsTable.tsx:357
+#: src/components/admin/AdminAccountsTable.tsx:358
 msgid "Last activity"
 msgstr "最近活動"
 
@@ -3303,7 +3316,7 @@ msgstr "LLM 比對乖離"
 msgid "Load more"
 msgstr "載入更多"
 
-#: src/components/admin/AdminAccountsTable.tsx:491
+#: src/components/admin/AdminAccountsTable.tsx:498
 msgid "Load more accounts"
 msgstr "載入更多帳號"
 
@@ -3383,7 +3396,7 @@ msgstr "載入草稿中…"
 msgid "Loading members…"
 msgstr "正在載入成員…"
 
-#: src/components/admin/AdminAccountsTable.tsx:485
+#: src/components/admin/AdminAccountsTable.tsx:492
 msgid "Loading more accounts…"
 msgstr "正在載入更多帳號…"
 
@@ -4142,7 +4155,7 @@ msgstr "或"
 msgid "Or enter the code from the email"
 msgstr "或輸入郵件中的驗證碼"
 
-#: src/components/admin/AdminAccountsTable.tsx:142
+#: src/components/admin/AdminAccountsTable.tsx:143
 msgid "Organization accounts"
 msgstr "組織帳號"
 
@@ -4302,7 +4315,7 @@ msgstr "個人"
 #~ msgid "Personal account"
 #~ msgstr "個人帳戶"
 
-#: src/components/admin/AdminAccountsTable.tsx:140
+#: src/components/admin/AdminAccountsTable.tsx:141
 msgid "Personal accounts"
 msgstr "個人帳戶"
 
@@ -4431,7 +4444,7 @@ msgstr "內容已釘選"
 msgid "Post unpinned"
 msgstr "已取消釘選內容"
 
-#: src/components/admin/AdminAccountsTable.tsx:327
+#: src/components/admin/AdminAccountsTable.tsx:328
 #: src/components/ProfileTabs.tsx:57
 msgid "Posts"
 msgstr "內容"
@@ -4771,6 +4784,15 @@ msgstr "已減輕"
 #: src/routes/(root)/[handle]/[idOrYear]/[slug]/analytics.tsx:489
 msgid "Referrers"
 msgstr "瀏覽來源"
+
+#: src/components/admin/RefillFeedButton.tsx:71
+msgid "Refill home feed"
+msgstr "補充首頁動態"
+
+#. placeholder {0}: props.username
+#: src/components/admin/RefillFeedButton.tsx:67
+msgid "Refill home feed for @{0}"
+msgstr "補充 @{0} 的首頁動態"
 
 #: src/components/AdminTabs.tsx:61
 #: src/routes/(root)/admin/refresh.tsx:374
@@ -5210,7 +5232,7 @@ msgstr "已儲存在本機"
 msgid "Saving…"
 msgstr "儲存中…"
 
-#: src/components/admin/AdminAccountsTable.tsx:280
+#: src/components/admin/AdminAccountsTable.tsx:281
 #: src/components/AppSidebar.tsx:449
 #: src/components/SearchForm.tsx:67
 #: src/components/SearchForm.tsx:84
@@ -5222,7 +5244,7 @@ msgstr "搜尋"
 msgid "Search a language…"
 msgstr "搜尋語言…"
 
-#: src/components/admin/AdminAccountsTable.tsx:247
+#: src/components/admin/AdminAccountsTable.tsx:248
 msgid "Search accounts"
 msgstr "搜尋帳戶"
 
@@ -5230,7 +5252,7 @@ msgstr "搜尋帳戶"
 msgid "Search by handle or display name"
 msgstr "以帳號或顯示名稱搜尋"
 
-#: src/components/admin/AdminAccountsTable.tsx:255
+#: src/components/admin/AdminAccountsTable.tsx:256
 msgid "Search by name or username…"
 msgstr "按名稱或使用者名稱搜尋…"
 
@@ -5727,6 +5749,7 @@ msgid "Thank you. The moderation team will review your report."
 msgstr "感謝您。管理團隊將審查您的檢舉。"
 
 #: src/components/admin/GrantInvitationsDialog.tsx:126
+#: src/components/admin/RefillFeedButton.tsx:45
 msgid "That account could not be found."
 msgstr "找不到該帳號。"
 
@@ -6298,7 +6321,7 @@ msgid "Total reports"
 msgstr "檢舉總數"
 
 #. placeholder {0}: formatNumber(conn.totalCount)
-#: src/components/admin/AdminAccountsTable.tsx:297
+#: src/components/admin/AdminAccountsTable.tsx:298
 msgid "Total: {0}"
 msgstr "共 {0} 個"
 
@@ -6883,6 +6906,10 @@ msgstr "你正在封鎖此使用者。該使用者無法關注你或查看你的
 msgid "You are not authorized to grant invitations."
 msgstr "無權發放邀請。"
 
+#: src/components/admin/RefillFeedButton.tsx:42
+msgid "You are not authorized to refill home feeds."
+msgstr "你沒有補充首頁動態的權限。"
+
 #. placeholder {0}: result.organization.username
 #: src/routes/(root)/[handle]/org-conversions/[requestId].tsx:171
 msgid "You are now an admin of {0}."
@@ -7211,6 +7238,7 @@ msgid "Your profile, posts, drafts, follows, settings, and login credentials wil
 msgstr "你的個人檔案、內容、草稿、關注關係、設定和登入憑證將被移除。目前的使用者名稱將繼續保留。"
 
 #: src/components/admin/GrantInvitationsDialog.tsx:129
+#: src/components/admin/RefillFeedButton.tsx:39
 msgid "Your session expired. Sign in again to continue."
 msgstr "工作階段已過期。請重新登入後繼續。"
 
