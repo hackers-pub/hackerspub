@@ -1,5 +1,7 @@
 import process from "node:process";
-import { and, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
+import { getLogger } from "@logtape/logtape";
+import { and, desc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
+import type { ApplicationContext } from "./context.ts";
 import type { Database, RelationsFilter } from "./db.ts";
 import {
   getCensoredPostExclusionFilter,
@@ -27,6 +29,11 @@ import {
   type Reaction,
   timelineItemTable,
 } from "./schema.ts";
+import type {
+  ApplicationTaskExecution,
+  FeedRefillTaskPayload,
+} from "./tasks.ts";
+import { withTransaction } from "./tx.ts";
 import { type Uuid, validateUuid } from "./uuid.ts";
 
 // Extra rows fetched beyond the caller's window so that after filtering out
@@ -35,6 +42,11 @@ import { type Uuid, validateUuid } from "./uuid.ts";
 const ACTOR_RACE_BUFFER = 5;
 const PUBLIC_TIMELINE_HYDRATION_BATCH_SIZE = 250;
 const TIMELINE_REMOVAL_BATCH_SIZE = 100;
+const FEED_REFILL_AUTHOR_LIMIT = 100;
+const FEED_REFILL_CANDIDATE_LIMIT = 200;
+const FEED_REFILL_PER_AUTHOR_LIMIT = 20;
+const FEED_REFILL_TOTAL_LIMIT = 200;
+const logger = getLogger(["hackerspub", "models", "timeline"]);
 
 export const FUTURE_TIMESTAMP_TOLERANCE = (() => {
   const envValue = process.env.FUTURE_TIMESTAMP_TOLERANCE;
@@ -316,6 +328,146 @@ export async function addPostToTimeline(
       }
     }
   }
+}
+
+export async function executeFeedRefill(
+  context: ApplicationContext,
+  payload: FeedRefillTaskPayload,
+  { signal }: ApplicationTaskExecution,
+): Promise<void> {
+  const started = performance.now();
+  const result = await withTransaction(context, async ({ db }) => {
+    signal.throwIfAborted();
+    await db.execute(sql`set local statement_timeout = '5s'`);
+    await db.execute(sql`set local lock_timeout = '1s'`);
+
+    const viewer = await db.query.actorTable.findFirst({
+      where:
+        payload.source === "follow"
+          ? {
+              accountId: { isNotNull: true },
+              followees: {
+                iri: payload.followIri,
+                accepted: { isNotNull: true },
+              },
+            }
+          : { accountId: payload.accountId },
+    });
+    if (viewer?.accountId == null) {
+      return { reason: "target-unavailable", inserted: 0 };
+    }
+    const { accountId } = viewer;
+    const accepted = and(
+      eq(followingTable.followerId, viewer.id),
+      isNotNull(followingTable.accepted),
+    );
+    const targets =
+      payload.source === "follow"
+        ? eq(followingTable.iri, payload.followIri)
+        : inArray(
+            followingTable.iri,
+            db
+              .select({ iri: followingTable.iri })
+              .from(followingTable)
+              .where(accepted)
+              .orderBy(desc(followingTable.accepted), followingTable.followeeId)
+              .limit(FEED_REFILL_AUTHOR_LIMIT),
+          );
+    // Lock in a consistent order so a concurrent unfollow must either
+    // finish before eligibility is checked or wait until the refill commits.
+    const follows = await db
+      .select({ actorId: followingTable.followeeId })
+      .from(followingTable)
+      .where(and(accepted, targets))
+      .orderBy(followingTable.followeeId)
+      .for("key share");
+    if (follows.length === 0) {
+      return { accountId, reason: "no-accepted-follows", inserted: 0 };
+    }
+
+    signal.throwIfAborted();
+    // The matching partial index lets PostgreSQL stop after the raw window
+    // for each author, even when most of their posts are replies.
+    const actorIds = `{${follows.map(({ actorId }) => actorId).join(",")}}`;
+    const candidateWindow = sql`
+      select candidate.id
+      from unnest(${actorIds}::uuid[]) as author(id)
+      cross join lateral (
+        select p.id, p.published::timestamptz(3) as published
+        from post as p
+        where p.actor_id = author.id and p.shared_post_id is null
+          and p.published::timestamptz(3) <=
+            ${getFutureTimestampLimit().toISOString()}::timestamptz
+        order by published desc, p.id desc
+        limit ${FEED_REFILL_CANDIDATE_LIMIT}
+      ) as candidate
+    `;
+    const posts = await db.query.postTable.findMany({
+      columns: { id: true, actorId: true, type: true },
+      extras: {
+        feedPublished: (post) =>
+          sql`${post.published}::timestamptz(3)`.mapWith(postTable.published),
+      },
+      where: {
+        RAW: (post) => sql`${post.id} in (${candidateWindow})`,
+        sharedPostId: { isNull: true },
+        replyTargetIri: { isNull: true },
+        AND: [
+          getPostVisibilityFilter(viewer),
+          getCensoredPostExclusionFilter(viewer.id),
+          {
+            OR: [
+              { visibility: { in: ["public", "unlisted"] } },
+              {
+                visibility: "followers",
+                actor: { accountId: { isNotNull: true } },
+              },
+            ],
+          },
+        ],
+      },
+      orderBy: (post, { desc }) => [
+        desc(sql`${post.published}::timestamptz(3)`),
+        desc(post.id),
+      ],
+    });
+    const authorCounts = new Map<Uuid, number>();
+    const records: NewTimelineItem[] = [];
+    for (const post of posts) {
+      const count = authorCounts.get(post.actorId) ?? 0;
+      if (count >= FEED_REFILL_PER_AUTHOR_LIMIT) continue;
+      authorCounts.set(post.actorId, count + 1);
+      records.push({
+        accountId,
+        postId: post.id,
+        postType: post.type,
+        originalAuthorId: post.actorId,
+        added: post.feedPublished,
+        appended: post.feedPublished,
+      });
+      if (records.length >= FEED_REFILL_TOTAL_LIMIT) break;
+    }
+    if (records.length === 0) {
+      return { accountId, reason: "no-eligible-posts", inserted: 0 };
+    }
+    signal.throwIfAborted();
+    // Preserve existing entries, including posts present only as shares.
+    const inserted = await db
+      .insert(timelineItemTable)
+      .values(records)
+      .onConflictDoNothing()
+      .returning({ postId: timelineItemTable.postId });
+    signal.throwIfAborted();
+    return { accountId, reason: "processed", inserted: inserted.length };
+  });
+  logger.info(
+    "Feed refill ({source}) finished: {reason}, inserted {inserted} posts",
+    () => ({
+      ...result,
+      ...payload,
+      elapsedMilliseconds: performance.now() - started,
+    }),
+  );
 }
 
 export async function addTagsPubPostToTimeline(

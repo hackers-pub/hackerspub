@@ -40,6 +40,44 @@ export type ApplicationTaskHandler<T> = (
   execution: ApplicationTaskExecution,
 ) => Promise<void>;
 
+export type FeedRefillTaskPayload =
+  | { readonly source: "follow"; readonly followIri: string }
+  | { readonly source: "moderator"; readonly accountId: Uuid };
+
+export const feedRefillTask: ApplicationTask<FeedRefillTaskPayload> = {
+  name: "feed.refill.v1",
+  schema: {
+    "~standard": {
+      version: 1,
+      vendor: "hackerspub",
+      validate(value) {
+        if (typeof value === "object" && value != null && "source" in value) {
+          if (
+            value.source === "follow" &&
+            "followIri" in value &&
+            typeof value.followIri === "string" &&
+            URL.canParse(value.followIri)
+          ) {
+            return {
+              value: { source: value.source, followIri: value.followIri },
+            };
+          }
+          if (
+            value.source === "moderator" &&
+            "accountId" in value &&
+            validateUuid(value.accountId)
+          ) {
+            return {
+              value: { source: value.source, accountId: value.accountId },
+            };
+          }
+        }
+        return { issues: [{ message: "Expected a feed refill target." }] };
+      },
+    },
+  },
+};
+
 export interface ApplicationTaskProbePayload {
   readonly jobId: Uuid;
 }
