@@ -1,3 +1,6 @@
+import type { ApplicationContext } from "@hackerspub/models/context";
+import { renderMarkup } from "@hackerspub/models/markup";
+import { withTransaction } from "@hackerspub/models/tx";
 import { sql } from "drizzle-orm";
 import { isUsernameReserved } from "@hackerspub/models/account";
 import { syncActorFromAccount } from "@hackerspub/models/actor";
@@ -276,66 +279,91 @@ builder.mutationFields((t) => ({
         return errors;
       }
 
-      const account = await createAccount(ctx.db, signupToken, {
-        id: generateUuidV7(),
-        username: trimmedUsername,
-        name: trimmedName,
-        bio,
-        leftInvitations: 0,
-      }).catch((error) => {
-        if (error instanceof EmailAlreadyRegisteredError)
-          throw createGraphQLError("Email is already registered");
-        throw error;
-      });
+      const accountId = generateUuidV7();
+      const inviterId = signupToken.inviterId;
+      // Resolve URLs in the bio outside the DB transaction used for invites.
+      const bioHtml =
+        inviterId == null
+          ? undefined
+          : (
+              await renderMarkup(ctx.fedCtx, bio, {
+                docId: accountId,
+                kv: ctx.kv,
+              })
+            ).html;
 
-      if (!account) {
-        throw createGraphQLError("Failed to create account");
-      }
-
-      const actor = await syncActorFromAccount(ctx.fedCtx, {
-        ...account,
-        avatarMedium: null,
-        links: [],
-      });
-
-      await deleteSignupToken(ctx.kv, signupToken.token);
-
-      if (signupToken.inviterId) {
-        const inviter = await ctx.db.query.accountTable.findFirst({
-          where: { id: signupToken.inviterId },
+      const provisionAccount = async (context: ApplicationContext) => {
+        const account = await createAccount(context.db, signupToken, {
+          id: accountId,
+          username: trimmedUsername,
+          name: trimmedName,
+          bio,
+          leftInvitations: 0,
+        }).catch((error) => {
+          if (error instanceof EmailAlreadyRegisteredError)
+            throw createGraphQLError("Email is already registered");
+          throw error;
+        });
+        if (account == null)
+          throw createGraphQLError("Failed to create account");
+        const actor = await syncActorFromAccount(
+          context,
+          {
+            ...account,
+            avatarMedium: null,
+            links: [],
+          },
+          { bioHtml },
+        );
+        if (inviterId == null) return account;
+        const inviter = await context.db.query.accountTable.findFirst({
+          where: { id: inviterId },
           with: { actor: true },
         });
-
-        // A suspended inviter cannot follow or be auto-followed; check
-        // before either follow so a rejection on the second one cannot
-        // leave the first half of the pair behind.
         if (inviter && !isActorSuspended(inviter.actor)) {
           try {
-            await follow(ctx.fedCtx, { ...account, actor }, inviter.actor);
-            await follow(ctx.fedCtx, inviter, actor);
+            // The savepoint rolls back both follows and their queued tasks
+            // if the inviter is suspended while the pair is being created.
+            await withTransaction(context, async (tx) => {
+              await follow(tx, { ...account, actor }, inviter.actor);
+              await follow(tx, inviter, actor);
+            });
           } catch (error) {
-            // Races (e.g. the inviter gets suspended between the check
-            // and the follow) must not abort the signup itself.
             if (!(error instanceof ActorSuspendedError)) throw error;
           }
         }
-      }
+        return account;
+      };
+      const account =
+        inviterId == null
+          ? await provisionAccount(ctx.fedCtx)
+          : await withTransaction(ctx.fedCtx, provisionAccount);
 
       logger.info("Account created successfully: {accountId}", {
         accountId: account.id,
       });
 
-      // Create session for the new account
-      const remoteAddr = ctx.connectionInfo?.remoteAddr;
-      const session = await createSession(ctx.kv, {
-        accountId: account.id,
-        authenticationMethod: "email",
-        emailSessionGeneration: account.emailSessionGeneration,
-        userAgent: ctx.request.headers.get("user-agent") ?? null,
-        ipAddress: remoteAddr?.transport === "tcp" ? remoteAddr.hostname : null,
-      });
-
-      return session;
+      try {
+        await deleteSignupToken(ctx.kv, signupToken.token);
+        const remoteAddr = ctx.connectionInfo?.remoteAddr;
+        return await createSession(ctx.kv, {
+          accountId: account.id,
+          authenticationMethod: "email",
+          emailSessionGeneration: account.emailSessionGeneration,
+          userAgent: ctx.request.headers.get("user-agent") ?? null,
+          ipAddress:
+            remoteAddr?.transport === "tcp" ? remoteAddr.hostname : null,
+        });
+      } catch (error) {
+        logger.error(
+          "Signup committed for {accountId} but session setup failed",
+          {
+            accountId: account.id,
+            error,
+          },
+        );
+        throw error;
+      }
     },
   }),
 }));

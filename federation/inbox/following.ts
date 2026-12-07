@@ -1,3 +1,4 @@
+import { feedRefillTask } from "@hackerspub/models/tasks";
 import type { InboxContext } from "@fedify/fedify";
 import {
   Accept,
@@ -188,12 +189,21 @@ export async function onFollowAccepted(
   resolved?: Readonly<{ object: unknown }>,
 ): Promise<boolean> {
   const { db } = fedCtx.data;
+  const context = toApplicationContext(fedCtx);
+  async function queueRefill(following: { iri: string } | undefined) {
+    if (following == null) return false;
+    await context.enqueueTask(feedRefillTask, {
+      source: "follow",
+      followIri: following.iri,
+    });
+    return true;
+  }
   const fallbackRepo = {
     async findPendingOutgoingByIri(followIri: string, followeeIri: string) {
       return await findPendingOutgoingByIri(db, followIri, followeeIri);
     },
     async acceptByIri(followIri: string) {
-      return (await acceptFollowing(db, followIri)) != null;
+      return await queueRefill(await acceptFollowing(db, followIri));
     },
     async acceptByActorIds(followerActorId: Uuid, followeeActorId: Uuid) {
       const rows = await db
@@ -213,7 +223,7 @@ export async function onFollowAccepted(
         await updateFolloweesCount(db, rows[0].followerId, 1);
         await updateFollowersCount(db, rows[0].followeeId, 1);
       }
-      return rows.length > 0;
+      return await queueRefill(rows[0]);
     },
   };
   if (
@@ -243,21 +253,9 @@ export async function onFollowAccepted(
     where: { iri: follow.objectId.href },
   });
   if (followee == null) return false;
-  return await reconcileFollowAcceptance(
-    {
-      async acceptByIri(followIri) {
-        return (await acceptFollowing(db, followIri)) != null;
-      },
-      async acceptByActorIds(_followerActorId, _followeeActorId) {
-        return (await acceptFollowing(db, follower, followee)) != null;
-      },
-    },
-    {
-      followIri: follow.id?.href ?? null,
-      followerActorId: follower.actor.id,
-      followeeActorId: followee.id,
-    },
-  );
+  // The IRI path above already verifies the responder owns the targeted
+  // relationship. Use the validated pair when falling back to the object.
+  return await queueRefill(await acceptFollowing(db, follower, followee));
 }
 
 export async function onFollowRejected(

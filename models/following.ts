@@ -24,6 +24,7 @@ import {
   type Following,
   followingTable,
 } from "./schema.ts";
+import { feedRefillTask } from "./tasks.ts";
 import type { Uuid } from "./uuid.ts";
 import { transactional } from "./tx.ts";
 
@@ -77,6 +78,10 @@ async function followOperation(
       follower.actor,
       rows[0].accepted,
     );
+    await fedCtx.enqueueTask(feedRefillTask, {
+      source: "follow",
+      followIri: rows[0].iri,
+    });
   }
   return rows[0];
 }
