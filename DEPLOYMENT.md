@@ -1376,13 +1376,13 @@ the resulting push notifications directly.  Configure the APNs variables on
 delivery for the notifications it creates and only logs that once at debug
 level.
 
-| Variable             | Value                                                                                                            |
-| -------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `APNS_TEAM_ID`       | Apple Developer team ID.                                                                                         |
-| `APNS_KEY_ID`        | Key ID of the APNs authentication key (*.p8*).                                                                   |
-| `APNS_SIGNING_KEY`   | PEM contents of the *.p8* key.  In a one-line environment file, escape newlines as `\n`.                         |
-| `APNS_DEFAULT_TOPIC` | Bundle ID of the iOS app: `pub.hackers.HackersPub`.                                                              |
-| `APNS_HOST`          | Optional.  Overrides the host used for production-environment tokens only.  Unset means Apple's production host. |
+| Variable             | Value                                                                                                                                              |
+| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `APNS_TEAM_ID`       | Apple Developer team ID.                                                                                                                           |
+| `APNS_KEY_ID`        | Key ID of the APNs authentication key (*.p8*).                                                                                                     |
+| `APNS_SIGNING_KEY`   | PEM contents of the *.p8* key.  In a one-line environment file, escape newlines as `\n`.                                                           |
+| `APNS_DEFAULT_TOPIC` | Bundle ID of the iOS app: `pub.hackers.HackersPub`.                                                                                                |
+| `APNS_HOST`          | Optional.  Overrides the host used for production-environment tokens only.  Unset means Apple's production host.  Apple sandbox hosts are ignored. |
 
 The *.p8* key must be enabled for both the Sandbox and the Production
 environments.  Each APNs device token records the environment that issued it:
@@ -1390,11 +1390,25 @@ development builds and the simulator register `SANDBOX` tokens, while App
 Store and TestFlight builds register `PRODUCTION` tokens.  Sandbox tokens are
 always delivered through `api.sandbox.push.apple.com`, whatever `APNS_HOST`
 says, so a debug build can receive notifications from the production server.
+Production tokens are never sent to the sandbox: if `APNS_HOST` names Apple's
+sandbox host (`sandbox`, `development`, `api.sandbox.push.apple.com`, or
+`api.development.push.apple.com`, in any letter case and with an optional
+port or trailing dot), it is ignored, production tokens go to Apple's
+production host, and a warning is logged once per process.  The sandbox would
+reject production tokens with `BadDeviceToken`, and that error deletes the
+registration.
 Tokens registered before the `apns_environment` column existed are treated as
 production tokens.
 A wrong `APNS_DEFAULT_TOPIC` makes APNs reject every token with
 `DeviceTokenNotForTopic`; this is logged once as a configuration error and
 no device tokens are deleted, so fixing the variable restores delivery.
+
+Upgrading: older versions of *.env.sample* suggested
+`APNS_HOST=api.sandbox.push.apple.com`.  Remove such a sandbox `APNS_HOST`
+(or set it to `api.push.apple.com`) on all three roles before deploying this
+release.  Releases without this safeguard send production tokens to the
+sandbox and permanently delete their registrations, so do not rely on the
+override being ignored if you may roll back.
 
 APNs targets are bound to the login session that registered them.  Revoking a
 session, or the API invalidating it (organization sessions, banned accounts,

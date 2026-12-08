@@ -224,8 +224,21 @@ test("sendApnsNotification sends localized wire payloads with an unread badge an
       .update(accountTable)
       .set({ pushNotificationPreviewPolicy: "none" })
       .where(eq(accountTable.id, account.id));
+    const assertNewGenericRequests = (start: number): void => {
+      const requests = wire.slice(start);
+      assert.deepStrictEqual(
+        requests.map(({ path }) => path).sort(),
+        [legacy, production, sandbox]
+          .map((token) => `/3/device/${token}`)
+          .sort(),
+      );
+      for (const request of requests) {
+        assert.equal(JSON.parse(request.body).aps.alert.body, body);
+      }
+    };
+    let sent = wire.length;
     await sendApnsNotification(tx, options);
-    assert.equal(JSON.parse(wire.at(-1)!.body).aps.alert.body, body);
+    assertNewGenericRequests(sent);
     await tx
       .update(postTable)
       .set({ visibility: "followers" })
@@ -234,8 +247,9 @@ test("sendApnsNotification sends localized wire payloads with an unread badge an
       .update(accountTable)
       .set({ pushNotificationPreviewPolicy: "public_only" })
       .where(eq(accountTable.id, account.id));
+    sent = wire.length;
     await sendApnsNotification(tx, options);
-    assert.equal(JSON.parse(wire.at(-1)!.body).aps.alert.body, body);
+    assertNewGenericRequests(sent);
 
     await tx
       .update(accountTable)
@@ -413,6 +427,113 @@ test("sendApnsNotification only removes stale tokens and logs configuration fail
       ),
     );
   });
+});
+
+test("sendApnsNotification ignores a sandbox APNS_HOST for production tokens", async (t) => {
+  // Spellings an operator may have kept from the old .env.sample.
+  const sandboxHosts = [
+    "sandbox",
+    "Development",
+    Host.development,
+    "API.Sandbox.Push.Apple.com.",
+    "api.sandbox.push.apple.com:443",
+    "api.development.push.apple.com",
+  ];
+  configureApns(t, sandboxHosts[0]);
+  const logs: LogRecord[] = [];
+  await configure({
+    sinks: {
+      capture: (record) => {
+        logs.push(record);
+      },
+      meta: () => {},
+    },
+    loggers: [
+      { category: ["hackerspub", "models", "apns"], sinks: ["capture"] },
+      { category: ["logtape", "meta"], sinks: ["meta"] },
+    ],
+  });
+  t.after(reset);
+  const production = tokenWithSuffix("aaa");
+  const sandbox = tokenWithSuffix("bbb");
+  const batches: { host: string; tokens: string[] }[] = [];
+  t.mock.method(
+    ApnsClient.prototype,
+    "sendMany",
+    function (this: ApnsClient, notifications: Notification[]) {
+      batches.push({
+        host: this.host,
+        tokens: notifications.map(({ deviceToken }) => deviceToken),
+      });
+      // Like Apple, the sandbox host rejects production tokens.
+      return Promise.resolve(
+        notifications.map((notification) =>
+          this.host === Host.development &&
+          notification.deviceToken === production
+            ? apnsError(notification, Errors.badDeviceToken)
+            : notification,
+        ),
+      );
+    },
+  );
+  for (const host of sandboxHosts) {
+    process.env.APNS_HOST = host;
+    await resetApnsStateForTesting();
+    batches.length = 0;
+    logs.length = 0;
+    await withRollback(async (tx) => {
+      const { account } = await insertAccountWithActor(tx, {
+        username: "apnssandboxhost",
+        name: "APNS Sandbox Host",
+        email: "apnssandboxhost@example.com",
+      });
+      for (const [token, apnsEnvironment] of [
+        [production, "production"],
+        [sandbox, "sandbox"],
+      ] as const) {
+        await registerPushNotificationTarget(
+          tx,
+          account.id,
+          { service: "apns", token, apnsEnvironment },
+          { sessionId: generateUuidV7() },
+        );
+      }
+      const options = {
+        accountId: account.id,
+        notificationId: generateUuidV7(),
+        type: "follow",
+        actorId: null,
+      } as const;
+      await sendApnsNotification(tx, options);
+      await sendApnsNotification(tx, options);
+      assert.deepStrictEqual(
+        batches.map((batch) => JSON.stringify(batch)).sort(),
+        [1, 2]
+          .flatMap(() => [
+            { host: Host.production, tokens: [production] },
+            { host: Host.development, tokens: [sandbox] },
+          ])
+          .map((batch) => JSON.stringify(batch))
+          .sort(),
+        host,
+      );
+      const remaining = await tx
+        .select({ token: pushNotificationTargetTable.token })
+        .from(pushNotificationTargetTable)
+        .where(eq(pushNotificationTargetTable.accountId, account.id));
+      assert.deepStrictEqual(
+        new Set(remaining.map(({ token }) => token)),
+        new Set([production, sandbox]),
+        host,
+      );
+      const warnings = logs.filter(
+        ({ level, properties }) =>
+          level === "warning" && properties.configuredHost === host,
+      );
+      assert.equal(warnings.length, 1, host);
+      assert.equal(warnings[0].properties.host, Host.production);
+    });
+  }
 });
 
 test(

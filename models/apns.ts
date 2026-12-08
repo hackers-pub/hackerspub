@@ -73,12 +73,14 @@ export type ApnsNotificationOptions = PushNotificationPayloadOptions;
 const apnsClients = new Map<ApnsEnvironment, ApnsClient | null>();
 const loggedConfigurationErrorReasons = new Set<string>();
 let hasLoggedApnsDisabled = false;
+let hasLoggedIgnoredSandboxHost = false;
 
 export async function resetApnsStateForTesting(): Promise<void> {
   const clients = [...apnsClients.values()];
   apnsClients.clear();
   loggedConfigurationErrorReasons.clear();
   hasLoggedApnsDisabled = false;
+  hasLoggedIgnoredSandboxHost = false;
   await Promise.all(clients.map((client) => client?.destroy()));
 }
 
@@ -87,18 +89,72 @@ function getEnvString(name: string): string | undefined {
   return value == null || value === "" ? undefined : value;
 }
 
+/**
+ * Spellings of Apple's sandbox APNs host, compared after
+ * {@link normalizeApnsHost}.  `api.development.push.apple.com` is the name
+ * Apple's older documentation used for the same sandbox service.
+ */
+const sandboxApnsHosts = new Set<string>([
+  "development",
+  "sandbox",
+  Host.development,
+  "api.development.push.apple.com",
+]);
+
+/**
+ * Lowercases a configured host and drops an optional `https://` scheme, port,
+ * and trailing dot so that equivalent spellings compare equal.
+ */
+function normalizeApnsHost(host: string): string {
+  return host
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//, "")
+    .replace(/\/+$/, "")
+    .replace(/:\d+$/, "")
+    .replace(/\.+$/, "");
+}
+
+function isSandboxApnsHost(host: string): boolean {
+  return sandboxApnsHosts.has(normalizeApnsHost(host));
+}
+
 function resolveApnsHost(host: string | undefined): string | undefined {
   if (host == null) return undefined;
+  if (isSandboxApnsHost(host)) return Host.development;
   switch (host.toLowerCase()) {
-    case "development":
-    case "sandbox":
-      return Host.development;
     case "production":
     case "prod":
       return Host.production;
     default:
       return host;
   }
+}
+
+/**
+ * Host for production-environment tokens.  `APNS_HOST` may point production
+ * tokens at a custom endpoint, but never at Apple's sandbox host: the sandbox
+ * rejects production tokens with `BadDeviceToken`, which would make stale
+ * cleanup delete valid registrations.  A legacy sandbox `APNS_HOST` is
+ * therefore ignored with a warning logged once per process.
+ */
+function getProductionApnsHost(configuredHost: string | undefined): string {
+  if (configuredHost == null) return Host.production;
+  if (!isSandboxApnsHost(configuredHost)) return configuredHost;
+  if (!hasLoggedIgnoredSandboxHost) {
+    logger.warn(
+      "Ignoring APNS_HOST {configuredHost} for production APNs tokens because " +
+        "it is Apple's sandbox host; using {host} instead.  Remove the legacy " +
+        "sandbox APNS_HOST setting.",
+      () => ({
+        configuredHost: getEnvString("APNS_HOST") ?? configuredHost,
+        host: Host.production,
+        environment: "production",
+      }),
+    );
+    hasLoggedIgnoredSandboxHost = true;
+  }
+  return Host.production;
 }
 
 function getApnsConfig(): ApnsConfig | null {
@@ -146,7 +202,7 @@ function getApnsClient(environment: ApnsEnvironment): ApnsClient | null {
       host:
         environment === "sandbox"
           ? Host.development
-          : (config.host ?? Host.production),
+          : getProductionApnsHost(config.host),
       // apns2 12.2.0 ignores this option; sendApnsBatch also bounds our wait.
       requestTimeout: APNS_REQUEST_TIMEOUT_MS,
     });

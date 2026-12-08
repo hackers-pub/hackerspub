@@ -77,7 +77,9 @@ export const ApnsEnvironment = builder.enumType("ApnsEnvironment", {
     PRODUCTION: {
       description:
         "Token issued to an App Store, TestFlight, or other distribution " +
-        "build. Delivered through the production APNs host.",
+        "build. Delivered through the production APNs host by default, or " +
+        "through the host set by `APNS_HOST` when the deployment overrides " +
+        "it (sandbox hosts are ignored for production tokens).",
     },
     SANDBOX: {
       description:
