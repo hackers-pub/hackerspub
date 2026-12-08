@@ -27,6 +27,7 @@ import {
   type RegisterPushNotificationTargetOptions,
   unregisterPushNotificationTarget,
 } from "./push.ts";
+import { withSessionQueryErrorsRedacted } from "./session-query-error.ts";
 import type { Uuid } from "./uuid.ts";
 
 const logger = getLogger(["hackerspub", "models", "apns"]);
@@ -378,28 +379,31 @@ async function deleteStaleApnsTargets(
   { environment, targets }: StaleApnsTargets,
 ): Promise<void> {
   if (targets.length < 1) return;
-  await db
-    .delete(pushNotificationTargetTable)
-    .where(
-      and(
-        eq(pushNotificationTargetTable.accountId, accountId),
-        eq(pushNotificationTargetTable.service, "apns"),
-        or(
-          ...targets.map(({ token, sessionId }) =>
-            and(
-              eq(pushNotificationTargetTable.token, token),
-              eq(pushNotificationTargetTable.sessionId, sessionId),
+  // The condition binds session IDs, so keep them out of query errors.
+  await withSessionQueryErrorsRedacted(() =>
+    db
+      .delete(pushNotificationTargetTable)
+      .where(
+        and(
+          eq(pushNotificationTargetTable.accountId, accountId),
+          eq(pushNotificationTargetTable.service, "apns"),
+          or(
+            ...targets.map(({ token, sessionId }) =>
+              and(
+                eq(pushNotificationTargetTable.token, token),
+                eq(pushNotificationTargetTable.sessionId, sessionId),
+              ),
             ),
           ),
+          environment === "production"
+            ? or(
+                eq(pushNotificationTargetTable.apnsEnvironment, "production"),
+                isNull(pushNotificationTargetTable.apnsEnvironment),
+              )
+            : eq(pushNotificationTargetTable.apnsEnvironment, environment),
         ),
-        environment === "production"
-          ? or(
-              eq(pushNotificationTargetTable.apnsEnvironment, "production"),
-              isNull(pushNotificationTargetTable.apnsEnvironment),
-            )
-          : eq(pushNotificationTargetTable.apnsEnvironment, environment),
       ),
-    );
+  );
 }
 
 async function sendApnsBatch(

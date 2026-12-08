@@ -1,7 +1,9 @@
 import assert from "node:assert";
 import { EventEmitter } from "node:events";
 import test from "node:test";
-import { eq, sql } from "drizzle-orm";
+import { inspect } from "node:util";
+import { configure, type LogRecord, reset } from "@logtape/logtape";
+import { DrizzleQueryError, eq, is, sql } from "drizzle-orm";
 import Keyv from "keyv";
 import type { Database, Transaction } from "./db.ts";
 import {
@@ -818,6 +820,151 @@ test("endSessionAndDeletePushTargets() keeps the session and its targets for a r
   });
 });
 
+test("endSessionAndDeletePushTargets() keeps the session and its targets when the key-value store reports a delete failure", async () => {
+  await withRollback(async (tx) => {
+    const store = new FlakyStore();
+    const kv = new Keyv(store);
+    const { account } = await insertAccountWithActor(tx, {
+      username: "pushsessionkvfail",
+      name: "Push Session KV Fail",
+      email: "pushsessionkvfail@example.com",
+    });
+    const session = await createSession(kv, {
+      accountId: account.id,
+      authenticationMethod: "passkey",
+    });
+    await registerPushNotificationTarget(
+      tx,
+      account.id,
+      { service: "apns", token: apnsToken(45) },
+      { sessionId: session.id },
+    );
+    const sessionKey = [...store.data.keys()].find((key) =>
+      key.endsWith(session.id),
+    );
+    assert.ok(sessionKey != null);
+
+    // Like `@keyv/redis`, the store emits `error` and resolves `false`, the
+    // same result as for a missing key.
+    store.failingDeleteKeys.add(sessionKey);
+    await assert.rejects(
+      endSessionAndDeletePushTargets(tx, kv, session),
+      (error: unknown) => {
+        assert.ok(error instanceof Error);
+        assert.match(error.message, /key-value store reported 1 error/);
+        assert.doesNotMatch(error.message, new RegExp(session.id));
+        return true;
+      },
+    );
+    assert.deepEqual(await listSessionTargets(tx, session.id), [
+      { token: apnsToken(45) },
+    ]);
+    assert.equal((await getSession(kv, session.id))?.id, session.id);
+    assert.deepEqual(kv.listeners("error"), []);
+
+    // Once the store recovers, retrying ends the session.
+    store.failingDeleteKeys.clear();
+    assert.equal(await endSessionAndDeletePushTargets(tx, kv, session), true);
+    assert.deepEqual(await listSessionTargets(tx, session.id), []);
+    assert.equal(await getSession(kv, session.id), undefined);
+
+    // A genuinely missing session (`false` without an error) still commits.
+    await registerPushNotificationTarget(
+      tx,
+      account.id,
+      { service: "apns", token: apnsToken(46) },
+      { sessionId: session.id },
+    );
+    assert.equal(await endSessionAndDeletePushTargets(tx, kv, session), false);
+    assert.deepEqual(await listSessionTargets(tx, session.id), []);
+  });
+});
+
+test("deletePushNotificationTargetsForSession() keeps the session ID out of query errors", async () => {
+  await withRollback(async (tx) => {
+    const sessionId = generateUuidV7();
+    // A failed statement aborts the savepoint, so the delete fails in the
+    // database and Drizzle wraps it in a `DrizzleQueryError`.
+    const error = await tx
+      .transaction(async (savepoint) => {
+        await savepoint.execute(sql`select 1 / 0`).catch(() => undefined);
+        await deletePushNotificationTargetsForSession(savepoint, sessionId);
+      })
+      .then(
+        () => assert.fail("The delete should have failed."),
+        (error: unknown) => error,
+      );
+    assert.ok(is(error, DrizzleQueryError));
+    assert.match(error.query, /"session_id"/);
+    assert.ok(error.params.length > 0);
+    assert.ok(error.cause != null);
+    for (const text of [
+      error.message,
+      String(error.stack),
+      JSON.stringify(error.params),
+      inspect(error, { depth: 10 }),
+    ]) {
+      assert.doesNotMatch(text, new RegExp(sessionId));
+    }
+  });
+});
+
+test("registerPushNotificationTargetForSession() does not log the session ID when it rolls back", async () => {
+  const records: LogRecord[] = [];
+  await configure({
+    reset: true,
+    sinks: {
+      capture: (record) => records.push(record),
+      meta: () => undefined,
+    },
+    loggers: [
+      {
+        category: ["hackerspub", "models", "push"],
+        lowestLevel: "debug",
+        sinks: ["capture"],
+      },
+      {
+        category: ["logtape", "meta"],
+        lowestLevel: "warning",
+        sinks: ["meta"],
+      },
+    ],
+  });
+  try {
+    await withRollback(async (tx) => {
+      const { kv } = createTestKv();
+      const { account } = await insertAccountWithActor(tx, {
+        username: "pushsessionlog",
+        name: "Push Session Log",
+        email: "pushsessionlog@example.com",
+      });
+      const session = await createSession(kv, {
+        accountId: account.id,
+        authenticationMethod: "passkey",
+      });
+      await deleteSession(kv, session.id);
+      assert.deepEqual(
+        await registerPushNotificationTargetForSession(tx, kv, session, {
+          service: "apns",
+          token: apnsToken(47),
+        }),
+        { status: "session_ended" },
+      );
+      const rollbackRecords = records.filter((record) =>
+        record.rawMessage.toString().includes("rolled back"),
+      );
+      assert.equal(rollbackRecords.length, 1);
+      assert.equal(rollbackRecords[0].properties.accountId, account.id);
+      assert.doesNotMatch(
+        inspect(rollbackRecords[0], { depth: 10 }),
+        new RegExp(session.id),
+      );
+    });
+  } finally {
+    await reset();
+  }
+});
+
 test("registerPushNotificationTargetForSession() rolls back when the session can no longer authenticate", async () => {
   await withRollback(async (tx) => {
     const { kv } = createTestKv();
@@ -910,11 +1057,13 @@ test("registerPushNotificationTargetForSession() rolls back when the session can
 
 /**
  * A key-value store adapter that, like `@keyv/redis` without `throwErrors`,
- * reports a failed read by emitting `error` and resolving `undefined`.
+ * reports a failed read or delete by emitting `error` and resolving
+ * `undefined` or `false` respectively.
  */
 class FlakyStore extends EventEmitter {
   readonly data = new Map<string, unknown>();
   readonly failingKeys = new Set<string>();
+  readonly failingDeleteKeys = new Set<string>();
   namespace?: string;
 
   get(key: string): Promise<unknown> {
@@ -931,6 +1080,10 @@ class FlakyStore extends EventEmitter {
   }
 
   delete(key: string): Promise<boolean> {
+    if (this.failingDeleteKeys.has(key)) {
+      this.emit("error", new Error("Simulated delete failure."));
+      return Promise.resolve(false);
+    }
     return Promise.resolve(this.data.delete(key));
   }
 

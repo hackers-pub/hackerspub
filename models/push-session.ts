@@ -20,6 +20,7 @@ import {
   type Session,
   sessionMatchesAccount,
 } from "./session.ts";
+import { withSessionQueryErrorsRedacted } from "./session-query-error.ts";
 import type { Uuid } from "./uuid.ts";
 
 // Kept apart from push.ts: moderation.ts transitively imports the push
@@ -147,9 +148,10 @@ export async function registerPushNotificationTargetForSession(
   } catch (error) {
     if (!(error instanceof SessionEndedError)) throw error;
     logger.info(
-      "Session {sessionId} of account {accountId} ended while registering an " +
-        "APNs push target; the registration was rolled back.",
-      { sessionId: session.id, accountId: session.accountId },
+      "A session of account {accountId} ended while registering an APNs " +
+        "push target; the registration was rolled back.",
+      // The session ID is a bearer credential, so it is not logged.
+      { accountId: session.accountId },
     );
     return { status: "session_ended" };
   }
@@ -169,21 +171,58 @@ export async function registerPushNotificationTargetForSession(
  * session can be retried.  (Should the commit itself fail after the session was
  * deleted, the orphaned targets are removed by
  * {@link prunePushNotificationTargetsForEndedSessions}.)
+ *
+ * A failed session delete must not look like an absent session.  Keyv
+ * adapters such as `@keyv/redis` report a delete failure by emitting `error`
+ * on the store (which `Keyv` re-emits on itself) and resolving `false`, the
+ * same result as for a missing key, unless errors are configured to throw.  So
+ * `error` is listened for on `kv` while the session is deleted; if any error
+ * is emitted meanwhile (including one from an unrelated concurrent operation
+ * on the same `Keyv` instance, which errs on the side of retrying), the
+ * transaction rolls back and an error is thrown.
  * @returns Whether the session was present in the key-value store and deleted.
  *          The session's targets are deleted either way.
+ * @throws When deleting the targets or the session fails.  Query errors are
+ *         redacted so that they do not contain the session ID.
  */
 export async function endSessionAndDeletePushTargets(
   db: Database,
   kv: Keyv,
   session: Pick<Session, "id" | "accountId">,
 ): Promise<boolean> {
-  return await db.transaction(async (tx) => {
-    await tx.execute(
-      sql`select id from "account" where id = ${session.accountId} for update`,
-    );
-    await deletePushNotificationTargetsForSession(tx, session.id);
-    return await deleteSession(kv, session.id);
-  });
+  return await withSessionQueryErrorsRedacted(() =>
+    db.transaction(async (tx) => {
+      await tx.execute(
+        sql`select id from "account" where id = ${session.accountId} for update`,
+      );
+      await deletePushNotificationTargetsForSession(tx, session.id);
+      const sessionErrors: unknown[] = [];
+      const onSessionError = (error: unknown) => {
+        sessionErrors.push(error);
+      };
+      // Structural test doubles of `Keyv` may lack the event methods; a real
+      // `Keyv` always has them.
+      const listening =
+        typeof kv.on === "function" && typeof kv.off === "function";
+      if (listening) kv.on("error", onSessionError);
+      let deleted: boolean;
+      try {
+        deleted = await deleteSession(kv, session.id);
+      } finally {
+        if (listening) kv.off("error", onSessionError);
+      }
+      if (sessionErrors.length > 0) {
+        // Deliberately without the session ID, which is a bearer credential.
+        throw new Error(
+          `The key-value store reported ${sessionErrors.length} error(s) ` +
+            `while deleting a session of account ${session.accountId}; the ` +
+            "session and its push notification targets were kept.",
+          { cause: sessionErrors[0] },
+        );
+      }
+      return deleted;
+    }),
+  );
 }
 
 export interface PruneSessionBoundPushTargetsOptions {
@@ -221,6 +260,17 @@ export async function prunePushNotificationTargetsForEndedSessions(
   db: Database,
   kv: Keyv,
   options: PruneSessionBoundPushTargetsOptions = {},
+): Promise<PruneSessionBoundPushTargetsResult> {
+  // The sweep's queries bind session IDs, so keep them out of query errors.
+  return await withSessionQueryErrorsRedacted(() =>
+    pruneEndedSessionTargets(db, kv, options),
+  );
+}
+
+async function pruneEndedSessionTargets(
+  db: Database,
+  kv: Keyv,
+  options: PruneSessionBoundPushTargetsOptions,
 ): Promise<PruneSessionBoundPushTargetsResult> {
   const batchSize = options.batchSize ?? 500;
   if (!Number.isInteger(batchSize) || batchSize < 1) {

@@ -17,6 +17,7 @@ import {
   type PushNotificationTarget,
   pushNotificationTargetTable,
 } from "./schema.ts";
+import { withSessionQueryErrorsRedacted } from "./session-query-error.ts";
 import { generateUuidV7, type Uuid } from "./uuid.ts";
 
 const APNS_DEVICE_TOKEN_PATTERN = /^[0-9a-f]{64}$/;
@@ -309,55 +310,58 @@ export async function registerPushNotificationTarget(
   const values = buildTargetValues(accountId, input, options);
   if (values == null) return undefined;
 
-  return await db.transaction(async (tx) => {
-    await tx.execute(
-      sql`select id from "account" where id = ${accountId} for update`,
-    );
+  // The upsert binds the session ID, so keep it out of query errors.
+  return await withSessionQueryErrorsRedacted(() =>
+    db.transaction(async (tx) => {
+      await tx.execute(
+        sql`select id from "account" where id = ${accountId} for update`,
+      );
 
-    const existingTargets = await tx
-      .select({
-        accountId: pushNotificationTargetTable.accountId,
-      })
-      .from(pushNotificationTargetTable)
-      .where(buildTargetWhere(values))
-      .limit(1);
-    const existingTarget = existingTargets[0];
-    if (existingTarget?.accountId !== accountId) {
-      await evictOldestTargetIfNeeded(tx, accountId, values.service);
-    }
+      const existingTargets = await tx
+        .select({
+          accountId: pushNotificationTargetTable.accountId,
+        })
+        .from(pushNotificationTargetTable)
+        .where(buildTargetWhere(values))
+        .limit(1);
+      const existingTarget = existingTargets[0];
+      if (existingTarget?.accountId !== accountId) {
+        await evictOldestTargetIfNeeded(tx, accountId, values.service);
+      }
 
-    const rows = await tx
-      .insert(pushNotificationTargetTable)
-      .values(values)
-      .onConflictDoUpdate({
-        target:
-          values.service === "web_push"
-            ? pushNotificationTargetTable.endpoint
-            : [
-                pushNotificationTargetTable.service,
-                pushNotificationTargetTable.token,
-              ],
-        set: {
-          accountId,
-          token: values.token ?? null,
-          endpoint: values.endpoint ?? null,
-          p256dh: values.p256dh ?? null,
-          auth: values.auth ?? null,
-          expirationTime: values.expirationTime ?? null,
-          sessionId: values.sessionId ?? null,
-          apnsEnvironment: values.apnsEnvironment ?? null,
-          updated: sql`CURRENT_TIMESTAMP`,
-        },
-        targetWhere:
-          values.service === "web_push"
-            ? isNotNull(pushNotificationTargetTable.endpoint)
-            : isNotNull(pushNotificationTargetTable.token),
-      })
-      .returning();
-    const target = rows[0];
-    if (target != null) await options.beforeCommit?.(tx, target);
-    return target;
-  });
+      const rows = await tx
+        .insert(pushNotificationTargetTable)
+        .values(values)
+        .onConflictDoUpdate({
+          target:
+            values.service === "web_push"
+              ? pushNotificationTargetTable.endpoint
+              : [
+                  pushNotificationTargetTable.service,
+                  pushNotificationTargetTable.token,
+                ],
+          set: {
+            accountId,
+            token: values.token ?? null,
+            endpoint: values.endpoint ?? null,
+            p256dh: values.p256dh ?? null,
+            auth: values.auth ?? null,
+            expirationTime: values.expirationTime ?? null,
+            sessionId: values.sessionId ?? null,
+            apnsEnvironment: values.apnsEnvironment ?? null,
+            updated: sql`CURRENT_TIMESTAMP`,
+          },
+          targetWhere:
+            values.service === "web_push"
+              ? isNotNull(pushNotificationTargetTable.endpoint)
+              : isNotNull(pushNotificationTargetTable.token),
+        })
+        .returning();
+      const target = rows[0];
+      if (target != null) await options.beforeCommit?.(tx, target);
+      return target;
+    }),
+  );
 }
 
 export async function unregisterPushNotificationTarget(
@@ -369,10 +373,13 @@ export async function unregisterPushNotificationTarget(
   const where = buildUnregisterTargetWhere(accountId, input, options);
   if (where == null) return false;
 
-  const rows = await db
-    .delete(pushNotificationTargetTable)
-    .where(where)
-    .returning({ id: pushNotificationTargetTable.id });
+  // The condition may bind the session ID, so keep it out of query errors.
+  const rows = await withSessionQueryErrorsRedacted(() =>
+    db
+      .delete(pushNotificationTargetTable)
+      .where(where)
+      .returning({ id: pushNotificationTargetTable.id }),
+  );
   return rows.length > 0;
 }
 
@@ -454,15 +461,17 @@ export async function deletePushNotificationTargetsForSession(
   db: Database,
   sessionId: Uuid,
 ): Promise<number> {
-  const rows = await db
-    .delete(pushNotificationTargetTable)
-    .where(
-      and(
-        eq(pushNotificationTargetTable.service, "apns"),
-        eq(pushNotificationTargetTable.sessionId, sessionId),
-      ),
-    )
-    .returning({ id: pushNotificationTargetTable.id });
+  const rows = await withSessionQueryErrorsRedacted(() =>
+    db
+      .delete(pushNotificationTargetTable)
+      .where(
+        and(
+          eq(pushNotificationTargetTable.service, "apns"),
+          eq(pushNotificationTargetTable.sessionId, sessionId),
+        ),
+      )
+      .returning({ id: pushNotificationTargetTable.id }),
+  );
   return rows.length;
 }
 

@@ -33,6 +33,8 @@ test("Sentry redaction covers authentication and device secrets", () => {
     "p256dh",
     "auth",
     "apnsDeviceToken",
+    "sessionId",
+    "session_ids",
   ]) {
     assert(
       SENTRY_REDACT_FIELDS.some((pattern) => pattern.test(field)),
@@ -136,6 +138,13 @@ test("development email contents reach only the console, not log files or Sentry
       { body: "verification-code-ABC123" },
     );
     getLogger(["hackerspub", "runtime"]).info("Ordinary runtime log");
+    getLogger(["hackerspub", "graphql", "server"]).warn(
+      "Session {sessionId} of device {deviceToken}",
+      {
+        sessionId: "019c1234-5678-7abc-8def-0123456789ab",
+        deviceToken: "0123456789abcdef",
+      },
+    );
     withContext({ remoteRefresh: true }, () => {
       getLogger(["fedify", "vocab"]).warn("Remote response: {document}", {
         document: "private-activitypub-body",
@@ -157,7 +166,12 @@ test("development email contents reach only the console, not log files or Sentry
   ]) {
     assert.match(output, /Unscoped federation diagnostic/);
     assert.doesNotMatch(output, /private-(activitypub|stored)-body/);
+    assert.match(output, /Session .* of device /);
+    assert.doesNotMatch(output, /019c1234-5678-7abc-8def-0123456789ab/);
+    assert.doesNotMatch(output, /0123456789abcdef/);
   }
+  // Local sinks keep only a device token's correlation suffix.
+  assert.match(consoleChunks.join(""), /\*{8}89abcdef/);
   assert.doesNotMatch(fileContents, /verification-code-ABC123/);
   assert.match(consoleChunks.join(""), /verification-code-ABC123/);
   assert.match(JSON.stringify(sentryEvents), /Ordinary runtime log/);

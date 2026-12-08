@@ -52,9 +52,11 @@ async function invalidateSession(
     await endSessionAndDeletePushTargets(db, kv, session);
   } catch (error) {
     logger.error(
-      "Failed to invalidate session {sessionId} and its push notification " +
-        "targets; it will be retried on its next use: {error}",
-      { sessionId: session.id, accountId: session.accountId, error },
+      "Failed to invalidate a session of account {accountId} and its push " +
+        "notification targets; it will be retried on its next use: {error}",
+      // The session ID is a bearer credential, so it is not logged.  Errors
+      // from queries binding it are redacted by the models.
+      { accountId: session.accountId, error },
     );
   }
 }
