@@ -1,5 +1,4 @@
-import { anthropic } from "@ai-sdk/anthropic";
-import { google, type GoogleGenerativeAIProviderOptions } from "@ai-sdk/google";
+import { google, type GoogleLanguageModelOptions } from "@ai-sdk/google";
 import "@aws-sdk/client-s3";
 import "@aws-sdk/s3-request-presigner";
 import type { Federation, FederationOptions } from "@fedify/fedify";
@@ -345,9 +344,8 @@ export function createEmailResource(
 }
 
 /**
- * Makes a Gemini model default to the given thinking level.  Gemini 3.x Flash
- * models think at `medium` unless told otherwise, and thinking tokens are
- * billed as output tokens, so summarization and translation ask for less.
+ * Limits reasoning for frequent requests and for tasks with a small output
+ * token budget. Gemini counts thinking tokens toward that budget.
  */
 function withGeminiThinkingLevel(
   model: ReturnType<typeof google>,
@@ -360,7 +358,7 @@ function withGeminiThinkingLevel(
         providerOptions: {
           google: {
             thinkingConfig: { thinkingLevel },
-          } satisfies GoogleGenerativeAIProviderOptions,
+          } satisfies GoogleLanguageModelOptions,
         },
       },
     }),
@@ -379,7 +377,7 @@ export function createAiModels(config: ServerConfig["ai"]): Models & {
       withGeminiThinkingLevel(google(config.translatorModel), "low"),
     ),
     moderationAnalyzer: defineApplicationModel(
-      anthropic(config.moderationModel),
+      withGeminiThinkingLevel(google(config.moderationModel), "low"),
     ),
   };
 }

@@ -55,7 +55,7 @@ export async function generateAltText(
 ): Promise<string> {
   const { model, imageUrl, language } = options;
   const context = options.context?.slice(0, MAX_CONTEXT_LENGTH);
-  const systemPrompt = await getAltTextPrompt(language);
+  const instructions = await getAltTextPrompt(language);
 
   const textContent = context
     ? `Generate alt text for this image. Context from the accompanying note: ${context}`
@@ -63,13 +63,13 @@ export async function generateAltText(
 
   const result = await generateText({
     model,
-    system: systemPrompt,
+    instructions,
     maxOutputTokens: MAX_ALT_TEXT_TOKENS,
     messages: [
       {
         role: "user",
         content: [
-          { type: "image", image: new URL(imageUrl) },
+          { type: "file", data: new URL(imageUrl), mediaType: "image" },
           { type: "text", text: textContent },
         ],
       },

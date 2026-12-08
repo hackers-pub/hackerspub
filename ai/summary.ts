@@ -51,14 +51,14 @@ async function getSummaryPrompt(
 export { removeDetailsFromSummaryInput };
 
 export async function summarize(options: SummaryOptions): Promise<string> {
-  const system = await getSummaryPrompt(
+  const instructions = await getSummaryPrompt(
     options.sourceLanguage,
     options.targetLanguage,
   );
   const { text } = await generateText({
     model: options.model,
     abortSignal: options.signal,
-    system,
+    instructions,
     prompt: removeDetailsFromSummaryInput(options.text),
   });
   return text;
