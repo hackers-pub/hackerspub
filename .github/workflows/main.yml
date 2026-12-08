@@ -69,8 +69,6 @@ jobs:
           caddy:2.10-alpine caddy validate --config /etc/caddy/Caddyfile
     - name: Run database migrations
       run: mise run migrate
-    - name: Smoke test standalone services
-      run: mise run smoke:standalone
     - name: Install test tools
       if: always()
       run: |
@@ -83,6 +81,9 @@ jobs:
     - name: Run tests
       if: always()
       run: mise run test
+    # The smoke worker can persist scheduled jobs in the shared database.
+    - name: Smoke test standalone services
+      run: mise run smoke:standalone
     - name: Run checks
       if: always()
       run: mise run check
