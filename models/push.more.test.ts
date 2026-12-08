@@ -278,20 +278,31 @@ test("unregisterPushNotificationTarget() ignores the session for FCM targets", a
       name: "Push FCM Session",
       email: "pushfcmsession@example.com",
     });
-    await registerPushNotificationTarget(
-      tx,
-      account.id,
-      { service: "fcm", token: "fcm-session-token" },
-      { sessionId: generateUuidV7() },
-    );
+    const id = generateUuidV7();
+    const token = "fcm-session-token";
+    // Registration clears the session ID for FCM; seed a stray one directly.
+    await tx.insert(pushNotificationTargetTable).values({
+      id,
+      accountId: account.id,
+      service: "fcm",
+      token,
+      sessionId: generateUuidV7(),
+    });
     assert.equal(
       await unregisterPushNotificationTarget(
         tx,
         account.id,
-        { service: "fcm", token: "fcm-session-token" },
+        { service: "fcm", token },
         { sessionId: generateUuidV7() },
       ),
       true,
+    );
+    assert.deepEqual(
+      await tx
+        .select()
+        .from(pushNotificationTargetTable)
+        .where(eq(pushNotificationTargetTable.id, id)),
+      [],
     );
   });
 });

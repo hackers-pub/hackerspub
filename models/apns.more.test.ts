@@ -3,6 +3,7 @@ import { Buffer } from "node:buffer";
 import { generateKeyPairSync } from "node:crypto";
 import process from "node:process";
 import test, { type TestContext } from "node:test";
+import { setImmediate } from "node:timers/promises";
 import { configure, type LogRecord, reset } from "@logtape/logtape";
 import {
   ApnsClient,
@@ -12,10 +13,9 @@ import {
   Notification,
   type NotificationOptions,
 } from "apns2";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import {
   buildApnsNotificationOptions,
-  MAX_APNS_PAYLOAD_BYTES,
   MAX_APNS_DEVICE_TOKENS_PER_ACCOUNT,
   registerApnsDeviceToken,
   resetApnsStateForTesting,
@@ -581,6 +581,9 @@ test(
       t.mock.timers.reset();
       assert.ok(notification != null);
       stalled.resolve([apnsError(notification, Errors.unregistered)]);
+      // Let any handler for the late result run and its delete reach Postgres.
+      await setImmediate();
+      await tx.execute(sql`select 1`);
       const stored = await tx
         .select()
         .from(pushNotificationTargetTable)
@@ -830,7 +833,7 @@ function assertRequiredApnsKeys(
   expected: Record<string, unknown>,
 ): Record<string, unknown> {
   const payload = new Notification("token", options).buildApnsOptions();
-  assert.ok(apnsPayloadBytes(options) <= MAX_APNS_PAYLOAD_BYTES);
+  assert.ok(apnsPayloadBytes(options) <= 4096);
   for (const [key, value] of Object.entries(expected)) {
     assert.deepStrictEqual(payload[key], value, key);
   }
@@ -914,6 +917,7 @@ test("buildApnsNotificationOptions keeps payloads within the APNs size limit", (
 
   // Everything oversized: routing keys are dropped and the body truncated.
   for (const genericBody of [
+    "a".repeat(5000), // Single-byte characters fill the budget exactly.
     "😀".repeat(3000),
     '"'.repeat(5000),
     "\u0001".repeat(5000),
