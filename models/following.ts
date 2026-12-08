@@ -77,6 +77,7 @@ async function followOperation(
       followee.accountId,
       follower.actor,
       rows[0].accepted,
+      fedCtx,
     );
     await fedCtx.enqueueTask(feedRefillTask, {
       source: "follow",

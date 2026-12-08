@@ -3,12 +3,14 @@ import test from "node:test";
 import { encodeGlobalID } from "@pothos/plugin-relay";
 import { sql } from "drizzle-orm";
 import { execute, parse } from "graphql";
+import type { AfterCommitTask } from "@hackerspub/models/context";
 import { getSession } from "@hackerspub/models/session";
 import { deletedAccountTable } from "@hackerspub/models/schema";
 import { createSignupToken, getSignupToken } from "@hackerspub/models/signup";
 import { generateUuidV7 } from "@hackerspub/models/uuid";
 import { schema } from "./mod.ts";
 import {
+  createFedCtx,
   createTestKv,
   insertAccountWithActor,
   makeGuestContext,
@@ -272,6 +274,9 @@ test("completeSignup creates an account, session, and inviter follows", async ()
 test("completeSignup rolls back both follows and keeps the token if refill enqueue fails", async () => {
   await withRollback(async (tx) => {
     const { kv } = createTestKv();
+    const afterCommit: AfterCommitTask[] = [];
+    const fedCtx = createFedCtx(tx, { kv });
+    fedCtx.afterCommit = afterCommit;
     const inviter = await insertAccountWithActor(tx, {
       username: "retryinviter",
       name: "Retry Inviter",
@@ -310,7 +315,7 @@ test("completeSignup rolls back both follows and keeps the token if refill enque
           code: signupToken.code,
           input: { username: "retryuser", name: "Retry User", bio: "" },
         },
-        contextValue: makeGuestContext(tx, { kv }),
+        contextValue: makeGuestContext(tx, { kv, fedCtx }),
         onError: "NO_PROPAGATE",
       });
     const failed = await complete();
@@ -327,11 +332,17 @@ test("completeSignup rolls back both follows and keeps the token if refill enque
         where: { eventType: "application.task" },
       });
     assert.equal((await queued()).length, 0);
+    const followNotifications = () =>
+      tx.query.notificationTable.findMany({ where: { type: "follow" } });
+    assert.equal((await followNotifications()).length, 0);
+    assert.equal(afterCommit.length, 0);
 
     await tx.execute(sql`drop trigger fail_second_refill on outbox_event`);
     const retried = await complete();
     assert.equal(retried.errors, undefined);
     assert.equal((await queued()).length, 2);
+    assert.equal((await followNotifications()).length, 2);
+    assert.equal(afterCommit.length, 2);
     assert.equal(await getSignupToken(kv, signupToken.token), undefined);
   });
 });

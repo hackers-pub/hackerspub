@@ -3,6 +3,7 @@ import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { type ApnsNotificationOptions, sendApnsNotification } from "./apns.ts";
 import { type FcmNotificationOptions, sendFcmNotification } from "./fcm.ts";
 import { sendWebPushNotification } from "./webpush.ts";
+import type { ApplicationContext } from "./context.ts";
 import { type Database, runInTransaction, type Transaction } from "./db.ts";
 import {
   type Account,
@@ -14,11 +15,16 @@ import {
   type NotificationType,
   type Post,
 } from "./schema.ts";
+import { queueAfterCommit } from "./tx.ts";
 import { generateUuidV7, type Uuid } from "./uuid.ts";
 
 const logger = getLogger(["hackerspub", "models", "notification"]);
 
 type NotificationDatabase = Database | Transaction;
+type NotificationPushContext = Pick<
+  ApplicationContext,
+  "afterCommit" | "rootDb"
+>;
 
 async function sendApnsNotificationBestEffort(
   db: Database,
@@ -95,7 +101,8 @@ async function sendWebPushNotificationBestEffort(
  * @param accountId The ID of the account to notify
  * @param type The type of notification
  * @param post The post associated with this notification (null for 'follow' type)
- * @param actorIds Array of actor IDs that triggered this notification
+ * @param actorId The actor that triggered this notification
+ * @param pushContext Optional transaction context for deferring push until commit
  * @returns The created notification record or undefined if it couldn't be created
  */
 export async function createNotification(
@@ -106,6 +113,7 @@ export async function createNotification(
   actorId: Uuid,
   created?: Date | null,
   emoji?: string | CustomEmoji | null,
+  pushContext?: NotificationPushContext,
 ): Promise<Notification | undefined> {
   // Suppress notifications triggered by an actor the recipient has muted.
   // The only exception: a `reply` or `mention` from a muted actor the recipient
@@ -134,6 +142,19 @@ export async function createNotification(
   }
 
   const postId = post?.id;
+  const sendPush = async (notificationId: Uuid) => {
+    const deliver = () =>
+      sendPushNotificationsBestEffort(pushContext?.rootDb ?? db, {
+        accountId,
+        notificationId,
+        type,
+        actorId,
+        postId,
+        emoji,
+      });
+    if (pushContext == null) await deliver();
+    else await queueAfterCommit(pushContext, deliver);
+  };
   const effectiveCreated =
     created == null
       ? sql`CURRENT_TIMESTAMP`
@@ -203,14 +224,7 @@ export async function createNotification(
       .returning();
     const merged = mergedRows[0];
     if (merged != null) {
-      await sendPushNotificationsBestEffort(db, {
-        accountId,
-        notificationId: merged.id,
-        type,
-        actorId,
-        postId,
-        emoji,
-      });
+      await sendPush(merged.id);
       return merged;
     }
   }
@@ -234,14 +248,7 @@ export async function createNotification(
       .returning();
     const inserted = notificationRows[0];
     if (inserted != null) {
-      await sendPushNotificationsBestEffort(db, {
-        accountId,
-        notificationId: inserted.id,
-        type,
-        actorId,
-        postId,
-        emoji,
-      });
+      await sendPush(inserted.id);
       return inserted;
     }
     if (type === "follow") {
@@ -263,14 +270,7 @@ export async function createNotification(
       .returning();
     const merged = mergedRows[0];
     if (merged != null) {
-      await sendPushNotificationsBestEffort(db, {
-        accountId,
-        notificationId: merged.id,
-        type,
-        actorId,
-        postId,
-        emoji,
-      });
+      await sendPush(merged.id);
       return merged;
     }
     return await getExistingNotification();
@@ -444,6 +444,7 @@ export async function createInvitationGrantedNotification(
  * @param db Database instance
  * @param followeeAccountId The ID of the user being followed
  * @param follower The user who is following
+ * @param pushContext Optional transaction context for deferring push until commit
  * @returns The created notification record or undefined if creation failed
  */
 export function createFollowNotification(
@@ -451,6 +452,7 @@ export function createFollowNotification(
   followeeAccountId: Uuid,
   follower: Actor,
   created?: Date | null,
+  pushContext?: NotificationPushContext,
 ): Promise<Notification | undefined> {
   return createNotification(
     db,
@@ -459,6 +461,8 @@ export function createFollowNotification(
     null,
     follower.id,
     created,
+    undefined,
+    pushContext,
   );
 }
 
