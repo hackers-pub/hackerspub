@@ -13,8 +13,7 @@ catalog:
   '@types/node': 24.13.3
   '@types/regexp.escape': 2.0.0
   '@types/web-push': 3.6.4
-  '@ai-sdk/anthropic': ^3.0.122
-  '@ai-sdk/google': ^3.0.127
+  '@ai-sdk/google': ^4.0.133
   '@aws-sdk/client-s3': 3.873.0
   '@aws-sdk/s3-request-presigner': 3.873.0
   '@c4spar/mock-fetch': jsr:^1.0.0
@@ -69,7 +68,7 @@ catalog:
   '@vertana/context-web': ^0.2.0
   '@vertana/core': ^0.2.0
   '@vertana/facade': ^0.2.0
-  ai: ^6.0.290
+  ai: ^7.1.1
   apns2: ^12.2.0
   arcsecond: ^5.0.0
   cheerio: ^1.1.0
@@ -119,6 +118,12 @@ catalog:
   x-forwarded-fetch: ^0.2.0
   xss: ^1.0.15
   yaml: ^2.9.0
+
+overrides:
+  # Vertana 0.2.0 pins AI SDK 6. Its ESM calls use APIs retained by AI SDK 7.
+  '@vertana/context-web@0.2.0>ai': 'catalog:'
+  '@vertana/core@0.2.0>ai': 'catalog:'
+  '@vertana/facade@0.2.0>ai': 'catalog:'
 
 minimumReleaseAgeExclude:
   - '@fedify/*'

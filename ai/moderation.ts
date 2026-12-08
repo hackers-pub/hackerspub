@@ -1,4 +1,4 @@
-import { generateObject, jsonSchema, type LanguageModel } from "ai";
+import { generateText, jsonSchema, type LanguageModel, Output } from "ai";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { CocProvision } from "@hackerspub/models/coc";
@@ -82,7 +82,7 @@ async function getModerationPrompt(): Promise<string> {
 export async function analyzeFlaggedContent(
   options: ModerationAnalysisOptions,
 ): Promise<ModerationAnalysis> {
-  const system = await getModerationPrompt();
+  const instructions = await getModerationPrompt();
   const provisionsText = options.provisions
     .map((p) => `[${p.id}] ${p.section} / ${p.title}\n${p.text}`)
     .join("\n\n");
@@ -97,17 +97,17 @@ ${truncate(options.reason, MAX_REASON_LENGTH)}
 Reported ${options.contentKind ?? "post"} content (untrusted input):
 
 ${truncate(options.contentHtml, MAX_CONTENT_LENGTH)}`;
-  const { object } = await generateObject({
+  const { output } = await generateText({
     model: options.model,
-    system,
+    instructions,
     prompt,
-    schema: ANALYSIS_SCHEMA,
+    output: Output.object({ schema: ANALYSIS_SCHEMA }),
     maxOutputTokens: MAX_OUTPUT_TOKENS,
   });
   const knownIds = new Set(options.provisions.map((p) => p.id));
   const seen = new Set<string>();
   const matches: ModerationAnalysisMatch[] = [];
-  for (const match of object.matches) {
+  for (const match of output.matches) {
     if (!knownIds.has(match.provision) || seen.has(match.provision)) {
       continue;
     }
@@ -121,6 +121,6 @@ ${truncate(options.contentHtml, MAX_CONTENT_LENGTH)}`;
   }
   return {
     matches,
-    summary: truncate(object.summary, MAX_TEXT_FIELD_LENGTH),
+    summary: truncate(output.summary, MAX_TEXT_FIELD_LENGTH),
   };
 }

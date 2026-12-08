@@ -72,9 +72,8 @@ To build the project, you need to have the following tools installed:
  -  [Redis]
  -  [ffmpeg] 5.0 or higher
  -  [Maileroo] account (optional; for sending emails)
- -  [Anthropic] API key (optional; for moderation analysis)
  -  [Google Generative AI] API key (optional; for summarizing and translating
-    posts and generating alt text)
+    posts, generating alt text, and analyzing moderation reports)
 
 Project tools and dependencies are managed by mise.  Use
 [mise 2026.4.12] or later to install Watchwoman for Relay watch mode.  From
@@ -90,7 +89,6 @@ dependencies, and writes the pre-commit hook.
 [mise]: https://mise.jdx.dev/
 [Redis]: https://redis.io/docs/latest/operate/oss_and_stack/install/
 [Maileroo]: https://maileroo.com/
-[Anthropic]: https://console.anthropic.com/
 [Google Generative AI]: https://aistudio.google.com/apikey
 [mise 2026.4.12]: https://github.com/jdx/mise/releases/tag/v2026.4.12
 
@@ -175,12 +173,13 @@ and set the values of the variables according to your environment.
 >     sign up or sending invitations), you can omit `MAILEROO_KEY` in
 >     development; emails are then discarded instead of being delivered.
 >
->  -  `ANTHROPIC_API_KEY` and `GOOGLE_GENERATIVE_AI_API_KEY` are the API keys
->     for LLM features.  The Google key is used for summarizing and
->     translating posts and for generating alt text, and the Anthropic key is
->     used for moderation analysis.  You can use [Anthropic] and
->     [Google Generative AI] accounts for this.  However, if you won't test
->     these features, you can omit these variables.
+>  -  `GOOGLE_GENERATIVE_AI_API_KEY` enables summarization, translation, alt
+>     text generation, and moderation analysis.  Create a key with
+>     [Google Generative AI].  The default moderation model, Gemini 4 Neon,
+>     requires a paid Gemini API project.  If you previously set
+>     `AI_MODERATION_MODEL` to a Claude model ID, replace it with a Gemini
+>     model ID or unset it to use the default.  You can omit the key in
+>     development if you won't test these features.
 >
 >  -  `FUTURE_TIMESTAMP_TOLERANCE` is the tolerance period in milliseconds for
 >     posts with future timestamps. Posts published more than this time in the
