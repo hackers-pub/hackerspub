@@ -44,12 +44,29 @@ export interface RegisterPushNotificationTargetInput {
   apnsEnvironment?: ApnsEnvironment | null;
 }
 
-export interface RegisterPushNotificationTargetOptions {
+interface PushNotificationTargetSessionBinding {
   /**
    * Login session registering the target.  Stored for APNs targets only, so
    * that ending the session also removes the target.
    */
-  sessionId?: Uuid | null;
+  sessionId: Uuid;
+  /**
+   * When that session expires at the latest.  Stored with `sessionId` (APNs
+   * only) so that delivery stops once the session has silently expired in
+   * the key-value store, without reading the session.
+   */
+  sessionExpires: Date;
+}
+
+interface PushNotificationTargetNoSessionBinding {
+  sessionId?: null;
+  sessionExpires?: null;
+}
+
+export type RegisterPushNotificationTargetOptions = (
+  | PushNotificationTargetSessionBinding
+  | PushNotificationTargetNoSessionBinding
+) & {
   /**
    * Called inside the registration transaction after the target is written
    * and before it commits, while the target row is still locked.  Throwing
@@ -60,7 +77,7 @@ export interface RegisterPushNotificationTargetOptions {
     tx: Database,
     target: PushNotificationTarget,
   ) => Promise<void>;
-}
+};
 
 const APNS_ENVIRONMENTS: readonly ApnsEnvironment[] = ["production", "sandbox"];
 
@@ -215,12 +232,27 @@ function buildTargetValues(
       if (token == null) return null;
       const apnsEnvironment = input.apnsEnvironment ?? "production";
       if (!APNS_ENVIRONMENTS.includes(apnsEnvironment)) return null;
+      // A session binding needs its expiry, or delivery would skip the
+      // target forever; the types require both, this guards untyped callers.
+      const sessionId = options.sessionId ?? null;
+      const sessionExpires = options.sessionExpires ?? null;
+      if (
+        (sessionId == null) !== (sessionExpires == null) ||
+        (sessionExpires != null &&
+          !(
+            sessionExpires instanceof Date &&
+            Number.isFinite(sessionExpires.getTime())
+          ))
+      ) {
+        return null;
+      }
       return {
         id: generateUuidV7(),
         accountId,
         service: "apns",
         token,
-        sessionId: options.sessionId ?? null,
+        sessionId,
+        sessionExpires,
         apnsEnvironment,
       };
     }
@@ -348,6 +380,7 @@ export async function registerPushNotificationTarget(
             auth: values.auth ?? null,
             expirationTime: values.expirationTime ?? null,
             sessionId: values.sessionId ?? null,
+            sessionExpires: values.sessionExpires ?? null,
             apnsEnvironment: values.apnsEnvironment ?? null,
             updated: sql`CURRENT_TIMESTAMP`,
           },

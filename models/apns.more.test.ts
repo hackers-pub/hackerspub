@@ -43,6 +43,9 @@ import {
   withRollback,
 } from "../test/postgres.ts";
 
+/** An expiry for session-bound targets that lasts beyond the test run. */
+const liveSessionExpires = new Date(Date.now() + 24 * 60 * 60 * 1000);
+
 function tokenWithSuffix(suffix: string): string {
   return `${"0".repeat(64 - suffix.length)}${suffix}`;
 }
@@ -156,6 +159,7 @@ test("sendApnsNotification sends localized wire payloads with an unread badge an
     const sandbox = tokenWithSuffix("333");
     await registerApnsDeviceToken(tx, account.id, legacy, {
       sessionId: generateUuidV7(),
+      sessionExpires: liveSessionExpires,
     });
     for (const [token, apnsEnvironment] of [
       [production, "production"],
@@ -165,7 +169,7 @@ test("sendApnsNotification sends localized wire payloads with an unread badge an
         tx,
         account.id,
         { service: "apns", token, apnsEnvironment },
-        { sessionId: generateUuidV7() },
+        { sessionId: generateUuidV7(), sessionExpires: liveSessionExpires },
       );
     }
 
@@ -388,6 +392,7 @@ test("sendApnsNotification only removes stale tokens and logs configuration fail
         service: "apns" as const,
         token,
         sessionId: generateUuidV7(),
+        sessionExpires: liveSessionExpires,
       })),
     );
     const options = {
@@ -495,7 +500,7 @@ test("sendApnsNotification ignores a sandbox APNS_HOST for production tokens", a
           tx,
           account.id,
           { service: "apns", token, apnsEnvironment },
-          { sessionId: generateUuidV7() },
+          { sessionId: generateUuidV7(), sessionExpires: liveSessionExpires },
         );
       }
       const options = {
@@ -568,6 +573,7 @@ test(
       const token = tokenWithSuffix("999");
       await registerApnsDeviceToken(tx, account.id, token, {
         sessionId: generateUuidV7(),
+        sessionExpires: liveSessionExpires,
       });
       const send = sendApnsNotification(tx, {
         accountId: account.id,
@@ -680,7 +686,10 @@ test("unregisterApnsDeviceToken() only removes tokens owned by the account", asy
     const token = tokenWithSuffix("ab");
     const sessionId = generateUuidV7();
 
-    await registerApnsDeviceToken(tx, owner.account.id, token, { sessionId });
+    await registerApnsDeviceToken(tx, owner.account.id, token, {
+      sessionId,
+      sessionExpires: liveSessionExpires,
+    });
 
     assert.equal(
       await unregisterApnsDeviceToken(tx, other.account.id, token, sessionId),
@@ -739,9 +748,69 @@ test("sendApnsNotification skips APNs targets that are not bound to a session", 
 
     await registerApnsDeviceToken(tx, account.id, bound, {
       sessionId: generateUuidV7(),
+      sessionExpires: liveSessionExpires,
     });
     await sendApnsNotification(tx, options);
     assert.deepStrictEqual(sent, [bound]);
+  });
+});
+
+test("sendApnsNotification skips targets whose session has expired", async (t) => {
+  configureApns(t);
+  const sent: string[] = [];
+  t.mock.method(
+    ApnsClient.prototype,
+    "sendMany",
+    (notifications: Notification[]) => {
+      sent.push(...notifications.map(({ deviceToken }) => deviceToken));
+      return Promise.resolve([]);
+    },
+  );
+  await withRollback(async (tx) => {
+    const { account } = await insertAccountWithActor(tx, {
+      username: "apnsexpired",
+      name: "APNS Expired",
+      email: "apnsexpired@example.com",
+    });
+    const expired = tokenWithSuffix("b1");
+    const live = tokenWithSuffix("b2");
+    // The key-value store dropped the first session silently; nothing ended
+    // it explicitly, so its target is still registered.
+    await registerApnsDeviceToken(tx, account.id, expired, {
+      sessionId: generateUuidV7(),
+      sessionExpires: new Date(Date.now() - 60_000),
+    });
+    await registerApnsDeviceToken(tx, account.id, live, {
+      sessionId: generateUuidV7(),
+      sessionExpires: new Date(Date.now() + 60 * 60_000),
+    });
+    const options = {
+      accountId: account.id,
+      notificationId: generateUuidV7(),
+      type: "follow",
+      actorId: null,
+    } as const;
+    await sendApnsNotification(tx, options);
+    assert.deepStrictEqual(sent, [live]);
+
+    // Once every session has expired, nothing is sent.
+    await tx
+      .update(pushNotificationTargetTable)
+      .set({ sessionExpires: new Date(Date.now() - 1000) })
+      .where(eq(pushNotificationTargetTable.token, live));
+    sent.length = 0;
+    await sendApnsNotification(tx, options);
+    assert.deepStrictEqual(sent, []);
+
+    // Skipped targets are left for the prune sweep rather than deleted here.
+    const rows = await tx
+      .select({ token: pushNotificationTargetTable.token })
+      .from(pushNotificationTargetTable)
+      .where(eq(pushNotificationTargetTable.accountId, account.id));
+    assert.deepStrictEqual(
+      rows.map((row) => row.token).sort(),
+      [expired, live].sort(),
+    );
   });
 });
 
@@ -776,7 +845,7 @@ test("sendApnsNotification only prunes stale tokens still registered for the fai
       tx,
       account.id,
       { service: "apns", token: corrected, apnsEnvironment: "production" },
-      { sessionId },
+      { sessionId, sessionExpires: liveSessionExpires },
     );
     // The client corrects the registration to the sandbox environment while
     // the production send that will fail with BadDeviceToken is in flight.
@@ -786,7 +855,7 @@ test("sendApnsNotification only prunes stale tokens still registered for the fai
         tx,
         account.id,
         { service: "apns", token: corrected, apnsEnvironment: "sandbox" },
-        { sessionId },
+        { sessionId, sessionExpires: liveSessionExpires },
       );
     };
     await sendApnsNotification(tx, options);
@@ -804,13 +873,14 @@ test("sendApnsNotification only prunes stale tokens still registered for the fai
       service: "apns",
       token: tokenWithSuffix("b2"),
       sessionId,
+      sessionExpires: liveSessionExpires,
       apnsEnvironment: null,
     });
     await registerPushNotificationTarget(
       tx,
       account.id,
       { service: "apns", token: tokenWithSuffix("b3") },
-      { sessionId },
+      { sessionId, sessionExpires: liveSessionExpires },
     );
     await sendApnsNotification(tx, options);
     const remaining = await tx
@@ -970,9 +1040,11 @@ test("sendApnsNotification re-selects targets after building the payload", async
     const revokedSession = generateUuidV7();
     await registerApnsDeviceToken(tx, a.account.id, moved, {
       sessionId: revokedSession,
+      sessionExpires: liveSessionExpires,
     });
     await registerApnsDeviceToken(tx, a.account.id, kept, {
       sessionId: generateUuidV7(),
+      sessionExpires: liveSessionExpires,
     });
     // The unread badge query runs while the payload is being built: revoke
     // A's session there and let B register the same device token.
@@ -985,6 +1057,7 @@ test("sendApnsNotification re-selects targets after building the payload", async
         await deletePushNotificationTargetsForSession(tx, revokedSession);
         await registerApnsDeviceToken(tx, b.account.id, moved, {
           sessionId: generateUuidV7(),
+          sessionExpires: liveSessionExpires,
         });
         return await count(...args);
       })();
@@ -1028,6 +1101,7 @@ test("sendApnsNotification keeps a stale token re-registered by another session 
     const newerSession = generateUuidV7();
     await registerApnsDeviceToken(tx, account.id, token, {
       sessionId: generateUuidV7(),
+      sessionExpires: liveSessionExpires,
     });
     // Same environment, but the token is registered again by a newer session
     // while the send to the older registration is in flight.
@@ -1035,6 +1109,7 @@ test("sendApnsNotification keeps a stale token re-registered by another session 
       duringSend = undefined;
       await registerApnsDeviceToken(tx, account.id, token, {
         sessionId: newerSession,
+        sessionExpires: liveSessionExpires,
       });
     };
     await sendApnsNotification(tx, options);

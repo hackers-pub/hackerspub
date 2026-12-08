@@ -25,6 +25,9 @@ import {
   withRollback,
 } from "../test/postgres.ts";
 
+/** An expiry for session-bound targets that lasts beyond the test run. */
+const liveSessionExpires = new Date(Date.now() + 24 * 60 * 60 * 1000);
+
 const validApnsToken = "0123456789abcdef".repeat(4);
 const validWebPushP256dh =
   "BAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE";
@@ -798,7 +801,7 @@ test("revokeSession deletes only the revoked session's APNS targets", async () =
         tx,
         account.account.id,
         { service: "apns", token: apnsToken(seed) },
-        { sessionId },
+        { sessionId, sessionExpires: liveSessionExpires },
       );
     }
     await registerPushNotificationTarget(tx, account.account.id, {
@@ -862,7 +865,7 @@ test("revokeSession leaves push targets alone when the session belongs to anothe
       tx,
       owner.account.id,
       { service: "apns", token: apnsToken(5) },
-      { sessionId: ownerSession.id },
+      { sessionId: ownerSession.id, sessionExpires: liveSessionExpires },
     );
 
     const result = await execute({
@@ -920,7 +923,7 @@ test("GraphQL authentication deletes APNS targets of invalidated sessions", asyn
         tx,
         accountId,
         { service: "apns", token: apnsToken(seed) },
-        { sessionId },
+        { sessionId, sessionExpires: liveSessionExpires },
       );
     }
     await tx
@@ -1061,7 +1064,10 @@ test("APNS unregistration keeps a token re-registered by a newer session", async
           tx,
           account.account.id,
           { service: "apns", token: apnsToken(12) },
-          { sessionId: (await context.session)!.id },
+          {
+            sessionId: (await context.session)!.id,
+            sessionExpires: liveSessionExpires,
+          },
         );
       }
       const stale = await execute({

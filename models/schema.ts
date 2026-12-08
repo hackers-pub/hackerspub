@@ -2870,6 +2870,14 @@ export const pushNotificationTargetTable = pgTable(
      */
     sessionId: uuid("session_id").$type<Uuid>(),
     /**
+     * When the login session in {@link sessionId} expires at the latest
+     * (its creation time plus the session lifetime).  Sessions expire
+     * silently in the key-value store, so APNs delivery skips a target once
+     * this has passed without reading the session.  Set whenever
+     * `session_id` is set and `null` otherwise.
+     */
+    sessionExpires: timestamp("session_expires", { withTimezone: true }),
+    /**
      * APNs environment of the device token.  `null` means production
      * (rows registered before the column existed).  Always `null` for FCM
      * and Web Push targets.

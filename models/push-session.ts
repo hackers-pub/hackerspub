@@ -16,6 +16,7 @@ import {
 } from "./schema.ts";
 import {
   deleteSession,
+  EXPIRATION,
   getSession,
   type Session,
   sessionMatchesAccount,
@@ -63,6 +64,23 @@ async function selectSessionAccounts(db: Database, accountIds: Uuid[]) {
 type SessionAccount = Awaited<ReturnType<typeof selectSessionAccounts>>[number];
 
 /**
+ * The latest moment `session` can still exist.  `createSession()` stores a
+ * session for {@link EXPIRATION} from when it writes it, and callers may pass
+ * an earlier `created`, so `created + EXPIRATION` is never later than the
+ * session's real expiry in the key-value store (it may be slightly earlier).
+ * Returns `undefined` when `created` is not a valid time.
+ */
+function getSessionExpires(
+  session: Pick<Session, "created">,
+): Date | undefined {
+  // Persistent Keyv adapters deserialize Date values as ISO strings.
+  const created = new Date(session.created).getTime();
+  if (!Number.isFinite(created)) return undefined;
+  const expires = new Date(created + EXPIRATION.total("millisecond"));
+  return Number.isFinite(expires.getTime()) ? expires : undefined;
+}
+
+/**
  * Whether `session` would still pass GraphQL authentication as `accountId`
  * (see `createYogaServer()` in graphql/server.ts): the account exists, the
  * session matches it (including the legacy email-session generation default),
@@ -85,13 +103,17 @@ function sessionCanAuthenticate(
 
 /**
  * Registers a push notification target on behalf of an authenticated login
- * session.  APNs targets are bound to `session`, and before the write commits
- * the session is checked again the way GraphQL authentication checks it: if it
- * was signed out, revoked, or invalidated, or can no longer authenticate (for
- * example its email-session generation was bumped or the actor was banned)
- * after the request authenticated, the write is rolled back and
- * `session_ended` is returned.  Rolling back (rather than deleting afterwards)
- * keeps a registration of the same token by another, live session intact.
+ * session.  APNs targets are bound to `session` together with its expiry
+ * (`created` plus the session lifetime), past which APNs delivery skips the
+ * target even though nothing ended the session explicitly; a session whose
+ * `created` is not a valid time cannot bind a target and is reported as
+ * `session_ended`.  Before the write commits the session is checked again the
+ * way GraphQL authentication checks it: if it was signed out, revoked, or
+ * invalidated, or can no longer authenticate (for example its email-session
+ * generation was bumped or the actor was banned) after the request
+ * authenticated, the write is rolled back and `session_ended` is returned.
+ * Rolling back (rather than deleting afterwards) keeps a registration of the
+ * same token by another, live session intact.
  *
  * The registration transaction locks the account row (`select ... for
  * update`) before writing, and performs the re-check while holding that lock.
@@ -102,15 +124,37 @@ function sessionCanAuthenticate(
  * lock is what serializes the two: if registration locks first, session end
  * waits for it to commit and then deletes the committed target; if session
  * end locks first, the session is gone by the time registration re-checks it
- * and the write is rolled back.  Either way a target never outlives its
- * session.
+ * and the write is rolled back.  Either way a target never outlives an
+ * explicitly ended session.  Silently expired sessions are covered by the
+ * stored expiry and removed by
+ * {@link prunePushNotificationTargetsForEndedSessions}.
  */
 export async function registerPushNotificationTargetForSession(
   db: Database,
   kv: Keyv,
-  session: Pick<Session, "id" | "accountId">,
+  session: Pick<Session, "id" | "accountId" | "created">,
   input: RegisterPushNotificationTargetInput,
 ): Promise<SessionPushNotificationTargetRegistration> {
+  // FCM and Web Push targets are not bound to sessions.
+  let binding:
+    | { sessionId: Uuid; sessionExpires: Date }
+    | { sessionId: null; sessionExpires: null } = {
+    sessionId: null,
+    sessionExpires: null,
+  };
+  if (input.service === "apns") {
+    const sessionExpires = getSessionExpires(session);
+    if (sessionExpires == null) {
+      logger.warn(
+        "A session of account {accountId} has no valid creation time, so " +
+          "its expiry is unknown; refusing to bind an APNs push target to it.",
+        // The session ID is a bearer credential, so it is not logged.
+        { accountId: session.accountId },
+      );
+      return { status: "session_ended" };
+    }
+    binding = { sessionId: session.id, sessionExpires };
+  }
   let target: PushNotificationTarget | undefined;
   try {
     target = await registerPushNotificationTarget(
@@ -118,7 +162,7 @@ export async function registerPushNotificationTargetForSession(
       session.accountId,
       input,
       {
-        sessionId: session.id,
+        ...binding,
         async beforeCommit(tx, written) {
           // FCM and Web Push targets are not bound to sessions.
           if (written.service !== "apns") return;
@@ -242,9 +286,11 @@ export interface PruneSessionBoundPushTargetsResult {
  * Removes session-bound APNs targets whose registering session has ended.
  * Sessions expire silently in the key-value store, so this sweep catches
  * sessions that were not ended through an explicit code path.  A target is
- * deleted when its session is missing, belongs to a different account, or
- * would be rejected by GraphQL authentication (account missing, session no
- * longer matching the account, or the account's actor banned).
+ * deleted when its stored session expiry has passed or is missing (APNs
+ * delivery already skips such targets), or when its session is missing,
+ * belongs to a different account, or would be rejected by GraphQL
+ * authentication (account missing, session no longer matching the account,
+ * or the account's actor banned).
  *
  * A failed session read must not look like a missing session.  Keyv adapters
  * such as `@keyv/redis` report a read failure by emitting `error` on the store
@@ -286,6 +332,7 @@ async function pruneEndedSessionTargets(
         id: pushNotificationTargetTable.id,
         accountId: pushNotificationTargetTable.accountId,
         sessionId: pushNotificationTargetTable.sessionId,
+        sessionExpires: pushNotificationTargetTable.sessionExpires,
       })
       .from(pushNotificationTargetTable)
       .where(
@@ -354,6 +401,9 @@ async function pruneEndedSessionTargets(
 
     const ended = targets.filter(
       (target) =>
+        // Targets bound before expiries were stored are never delivered to.
+        target.sessionExpires == null ||
+        target.sessionExpires <= now ||
         !sessionCanAuthenticate(
           sessions.get(target.sessionId!),
           target.accountId,

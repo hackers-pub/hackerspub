@@ -1,0 +1,1 @@
+ALTER TABLE "push_notification_target" ADD COLUMN "session_expires" timestamp with time zone;

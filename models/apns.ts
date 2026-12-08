@@ -2,7 +2,7 @@ import { Buffer } from "node:buffer";
 import process from "node:process";
 import timers from "node:timers";
 import { getLogger } from "@logtape/logtape";
-import { and, eq, isNotNull, isNull, or } from "drizzle-orm";
+import { and, eq, gt, isNotNull, isNull, or, sql } from "drizzle-orm";
 import {
   ApnsClient,
   ApnsError,
@@ -498,6 +498,13 @@ async function sendApnsBatch(
  * Selects the APNs targets of `accountId` that may receive notifications.
  * Legacy targets registered before session binding are skipped until the app
  * registers them again while signed in.
+ *
+ * Sessions expire silently in the key-value store, which this path does not
+ * read, so targets whose session has passed its stored expiry are skipped as
+ * well (and left for `prunePushNotificationTargetsForEndedSessions()` in
+ * push-session.ts to remove).  The expiry is compared with the database clock
+ * at the time of the statement rather than of the enclosing transaction, so a
+ * send inside a long transaction does not see an earlier time.
  */
 function selectSessionBoundApnsTargets(db: Database, accountId: Uuid) {
   return db
@@ -513,6 +520,10 @@ function selectSessionBoundApnsTargets(db: Database, accountId: Uuid) {
         eq(pushNotificationTargetTable.service, "apns"),
         isNotNull(pushNotificationTargetTable.token),
         isNotNull(pushNotificationTargetTable.sessionId),
+        gt(
+          pushNotificationTargetTable.sessionExpires,
+          sql`statement_timestamp()`,
+        ),
       ),
     );
 }

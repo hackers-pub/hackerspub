@@ -10,6 +10,9 @@ import { pushNotificationTargetTable } from "./schema.ts";
 import { generateUuidV7 } from "./uuid.ts";
 import { insertAccountWithActor, withRollback } from "../test/postgres.ts";
 
+/** An expiry for session-bound targets that lasts beyond the test run. */
+const liveSessionExpires = new Date(Date.now() + 24 * 60 * 60 * 1000);
+
 function webSubscription(endpoint: string) {
   return {
     endpoint,
@@ -212,19 +215,19 @@ test("unregisterPushNotificationTarget() keeps an APNs token rebound by a newer 
       tx,
       account.id,
       { service: "apns", token: rebound },
-      { sessionId: olderSession },
+      { sessionId: olderSession, sessionExpires: liveSessionExpires },
     );
     await registerPushNotificationTarget(
       tx,
       account.id,
       { service: "apns", token: rebound, apnsEnvironment: "sandbox" },
-      { sessionId: newerSession },
+      { sessionId: newerSession, sessionExpires: liveSessionExpires },
     );
     await registerPushNotificationTarget(
       tx,
       account.id,
       { service: "apns", token: own },
-      { sessionId: olderSession },
+      { sessionId: olderSession, sessionExpires: liveSessionExpires },
     );
     await registerPushNotificationTarget(tx, account.id, {
       service: "apns",

@@ -20,7 +20,12 @@ import {
   actorTable,
   pushNotificationTargetTable,
 } from "./schema.ts";
-import { createSession, deleteSession, getSession } from "./session.ts";
+import {
+  createSession,
+  deleteSession,
+  EXPIRATION,
+  getSession,
+} from "./session.ts";
 import { generateUuidV7, type Uuid } from "./uuid.ts";
 import { db } from "../test/database.ts";
 import {
@@ -29,6 +34,9 @@ import {
   withRollback,
   withExclusiveTestDatabase,
 } from "../test/postgres.ts";
+
+/** An expiry for session-bound targets that lasts beyond the test run. */
+const liveSessionExpires = new Date(Date.now() + 24 * 60 * 60 * 1000);
 
 function apnsToken(seed: number): string {
   return seed.toString(16).padStart(2, "0").repeat(32);
@@ -50,10 +58,17 @@ test("registerPushNotificationTargetForSession() returns the target while the se
       name: "Push Session Live",
       email: "pushsessionlive@example.com",
     });
+    // Sessions may be stored with an earlier creation time than the moment
+    // they are written (e.g. sign-in by an emailed token), so the stored
+    // expiry must follow the session rather than the registration time.
     const session = await createSession(kv, {
       accountId: account.id,
       authenticationMethod: "passkey",
+      created: new Date(Date.now() - 3 * 24 * 60 * 60 * 1000),
     });
+    const sessionExpires = new Date(
+      session.created.getTime() + EXPIRATION.total("millisecond"),
+    );
     const result = await registerPushNotificationTargetForSession(
       tx,
       kv,
@@ -63,6 +78,7 @@ test("registerPushNotificationTargetForSession() returns the target while the se
     assert.equal(result.status, "registered");
     assert.ok(result.status === "registered");
     assert.equal(result.target.sessionId, session.id);
+    assert.deepEqual(result.target.sessionExpires, sessionExpires);
     assert.equal(result.target.apnsEnvironment, "sandbox");
     assert.deepEqual(
       await registerPushNotificationTargetForSession(tx, kv, session, {
@@ -70,6 +86,68 @@ test("registerPushNotificationTargetForSession() returns the target while the se
         token: "not-a-token",
       }),
       { status: "invalid" },
+    );
+
+    // Persistent key-value stores hand `created` back as an ISO string.
+    const deserialized = await registerPushNotificationTargetForSession(
+      tx,
+      kv,
+      { ...session, created: session.created.toISOString() as never },
+      { service: "apns", token: apnsToken(2) },
+    );
+    assert.ok(deserialized.status === "registered");
+    assert.deepEqual(deserialized.target.sessionExpires, sessionExpires);
+
+    // A session whose expiry cannot be known does not bind a target.
+    assert.deepEqual(
+      await registerPushNotificationTargetForSession(
+        tx,
+        kv,
+        { ...session, created: "not a date" as never },
+        { service: "apns", token: apnsToken(3) },
+      ),
+      { status: "session_ended" },
+    );
+
+    const fcm = await registerPushNotificationTargetForSession(
+      tx,
+      kv,
+      session,
+      { service: "fcm", token: "fcm-session-live" },
+    );
+    assert.ok(fcm.status === "registered");
+    assert.equal(fcm.target.sessionId, null);
+    assert.equal(fcm.target.sessionExpires, null);
+
+    // Another session re-registering the token takes over its binding,
+    // including the expiry.
+    const other = await createSession(kv, {
+      accountId: account.id,
+      authenticationMethod: "passkey",
+    });
+    const rebound = await registerPushNotificationTargetForSession(
+      tx,
+      kv,
+      other,
+      { service: "apns", token: apnsToken(1) },
+    );
+    assert.ok(rebound.status === "registered");
+    assert.deepEqual(
+      await tx
+        .select({
+          sessionId: pushNotificationTargetTable.sessionId,
+          sessionExpires: pushNotificationTargetTable.sessionExpires,
+        })
+        .from(pushNotificationTargetTable)
+        .where(eq(pushNotificationTargetTable.token, apnsToken(1))),
+      [
+        {
+          sessionId: other.id,
+          sessionExpires: new Date(
+            other.created.getTime() + EXPIRATION.total("millisecond"),
+          ),
+        },
+      ],
     );
   });
 });
@@ -133,7 +211,7 @@ test("registerPushNotificationTargetForSession() removes the target when the ses
       await registerPushNotificationTargetForSession(
         tx,
         kv,
-        { id: reassigned.id, accountId: account.id },
+        { id: reassigned.id, accountId: account.id, created: new Date() },
         { service: "apns", token: apnsToken(3) },
       ),
       { status: "session_ended" },
@@ -172,7 +250,7 @@ test("registerPushNotificationTarget() stores the APNs session and environment",
       tx,
       account.id,
       { service: "apns", token: apnsToken(1) },
-      { sessionId },
+      { sessionId, sessionExpires: liveSessionExpires },
     );
     assert.equal(defaulted?.sessionId, sessionId);
     assert.equal(defaulted?.apnsEnvironment, "production");
@@ -181,7 +259,7 @@ test("registerPushNotificationTarget() stores the APNs session and environment",
       tx,
       account.id,
       { service: "apns", token: apnsToken(2), apnsEnvironment: "sandbox" },
-      { sessionId },
+      { sessionId, sessionExpires: liveSessionExpires },
     );
     assert.equal(sandbox?.apnsEnvironment, "sandbox");
 
@@ -217,7 +295,7 @@ test("registerPushNotificationTarget() rejects apnsEnvironment for other service
         tx,
         account.id,
         { service: "fcm", token: "fcm-token", apnsEnvironment: "production" },
-        { sessionId },
+        { sessionId, sessionExpires: liveSessionExpires },
       ),
       undefined,
     );
@@ -230,7 +308,7 @@ test("registerPushNotificationTarget() rejects apnsEnvironment for other service
           subscription: webSubscription,
           apnsEnvironment: "sandbox",
         },
-        { sessionId },
+        { sessionId, sessionExpires: liveSessionExpires },
       ),
       undefined,
     );
@@ -239,7 +317,7 @@ test("registerPushNotificationTarget() rejects apnsEnvironment for other service
       tx,
       account.id,
       { service: "fcm", token: "fcm-token" },
-      { sessionId },
+      { sessionId, sessionExpires: liveSessionExpires },
     );
     assert.equal(fcm?.sessionId, null);
     assert.equal(fcm?.apnsEnvironment, null);
@@ -247,7 +325,7 @@ test("registerPushNotificationTarget() rejects apnsEnvironment for other service
       tx,
       account.id,
       { service: "web_push", subscription: webSubscription },
-      { sessionId },
+      { sessionId, sessionExpires: liveSessionExpires },
     );
     assert.equal(webPush?.sessionId, null);
     assert.equal(webPush?.apnsEnvironment, null);
@@ -270,31 +348,36 @@ test("registerPushNotificationTarget() rebinds a re-registered APNs token", asyn
     const firstSession = generateUuidV7();
     const secondSession = generateUuidV7();
     const thirdSession = generateUuidV7();
+    const firstExpires = new Date(Date.now() + 60 * 60 * 1000);
+    const secondExpires = new Date(Date.now() + 2 * 60 * 60 * 1000);
+    const thirdExpires = new Date(Date.now() + 3 * 60 * 60 * 1000);
 
     await registerPushNotificationTarget(
       tx,
       first.account.id,
       { service: "apns", token, apnsEnvironment: "sandbox" },
-      { sessionId: firstSession },
+      { sessionId: firstSession, sessionExpires: firstExpires },
     );
     const sameAccount = await registerPushNotificationTarget(
       tx,
       first.account.id,
       { service: "apns", token },
-      { sessionId: secondSession },
+      { sessionId: secondSession, sessionExpires: secondExpires },
     );
     assert.equal(sameAccount?.accountId, first.account.id);
     assert.equal(sameAccount?.sessionId, secondSession);
+    assert.deepEqual(sameAccount?.sessionExpires, secondExpires);
     assert.equal(sameAccount?.apnsEnvironment, "production");
 
     const otherAccount = await registerPushNotificationTarget(
       tx,
       second.account.id,
       { service: "apns", token, apnsEnvironment: "sandbox" },
-      { sessionId: thirdSession },
+      { sessionId: thirdSession, sessionExpires: thirdExpires },
     );
     assert.equal(otherAccount?.accountId, second.account.id);
     assert.equal(otherAccount?.sessionId, thirdSession);
+    assert.deepEqual(otherAccount?.sessionExpires, thirdExpires);
     assert.equal(otherAccount?.apnsEnvironment, "sandbox");
 
     const rows = await tx
@@ -303,6 +386,18 @@ test("registerPushNotificationTarget() rebinds a re-registered APNs token", asyn
       .where(eq(pushNotificationTargetTable.token, token));
     assert.equal(rows.length, 1);
     assert.equal(rows[0].sessionId, thirdSession);
+
+    // An unbound re-registration clears the binding and its expiry together.
+    const unbound = await registerPushNotificationTarget(
+      tx,
+      second.account.id,
+      {
+        service: "apns",
+        token,
+      },
+    );
+    assert.equal(unbound?.sessionId, null);
+    assert.equal(unbound?.sessionExpires, null);
   });
 });
 
@@ -319,13 +414,13 @@ test("deletePushNotificationTargetsForSession() only deletes that session's APNs
       tx,
       account.id,
       { service: "apns", token: apnsToken(6) },
-      { sessionId },
+      { sessionId, sessionExpires: liveSessionExpires },
     );
     await registerPushNotificationTarget(
       tx,
       account.id,
       { service: "apns", token: apnsToken(7) },
-      { sessionId: otherSessionId },
+      { sessionId: otherSessionId, sessionExpires: liveSessionExpires },
     );
     // Non-APNs rows are never session-bound by the API; force one anyway to
     // prove the service filter.
@@ -435,7 +530,7 @@ test("prunePushNotificationTargetsForEndedSessions() removes targets of ended se
         tx,
         accountId,
         { service: "apns", token: apnsToken(seed) },
-        { sessionId },
+        { sessionId, sessionExpires: liveSessionExpires },
       );
     await register(owner.account.id, 10, valid.id);
     await register(owner.account.id, 11, legacyValid.id);
@@ -444,6 +539,22 @@ test("prunePushNotificationTargetsForEndedSessions() removes targets of ended se
     await register(owner.account.id, 21, foreign.id);
     await register(rotated.account.id, 22, stale.id);
     await register(banned.account.id, 23, bannedSession.id);
+    // Past its stored expiry the session is treated as ended even though the
+    // key-value store still returns it; a bound target without an expiry
+    // (written before the column existed) is never delivered to either.
+    await registerPushNotificationTarget(
+      tx,
+      owner.account.id,
+      { service: "apns", token: apnsToken(24) },
+      { sessionId: valid.id, sessionExpires: new Date(Date.now() - 1000) },
+    );
+    await tx.insert(pushNotificationTargetTable).values({
+      id: generateUuidV7(),
+      accountId: owner.account.id,
+      service: "apns",
+      token: apnsToken(25),
+      sessionId: valid.id,
+    });
     // Unbound APNs targets (legacy rows) are not swept.
     await registerPushNotificationTarget(tx, owner.account.id, {
       service: "apns",
@@ -472,7 +583,7 @@ test("prunePushNotificationTargetsForEndedSessions() removes targets of ended se
     const result = await prunePushNotificationTargetsForEndedSessions(tx, kv, {
       batchSize: 2,
     });
-    assert.deepEqual(result, { scanned: 7, deleted: 4 });
+    assert.deepEqual(result, { scanned: 9, deleted: 6 });
 
     const remaining = await tx
       .select({
@@ -682,7 +793,7 @@ test("registerPushNotificationTargetForSession() waits for a session end in prog
         db,
         account.id,
         { service: "apns", token: apnsToken(41) },
-        { sessionId: session.id },
+        { sessionId: session.id, sessionExpires: liveSessionExpires },
       );
       // Session end holds the account row lock and has deleted the targets,
       // and pauses right before deleting the session from the store.
@@ -775,7 +886,7 @@ test("endSessionAndDeletePushTargets() keeps the session and its targets for a r
       tx,
       account.id,
       { service: "apns", token: apnsToken(43) },
-      { sessionId: session.id },
+      { sessionId: session.id, sessionExpires: liveSessionExpires },
     );
 
     // The key-value store fails to delete the session.
@@ -813,7 +924,7 @@ test("endSessionAndDeletePushTargets() keeps the session and its targets for a r
       tx,
       account.id,
       { service: "apns", token: apnsToken(44) },
-      { sessionId: session.id },
+      { sessionId: session.id, sessionExpires: liveSessionExpires },
     );
     assert.equal(await endSessionAndDeletePushTargets(tx, kv, session), false);
     assert.deepEqual(await listSessionTargets(tx, session.id), []);
@@ -837,7 +948,7 @@ test("endSessionAndDeletePushTargets() keeps the session and its targets when th
       tx,
       account.id,
       { service: "apns", token: apnsToken(45) },
-      { sessionId: session.id },
+      { sessionId: session.id, sessionExpires: liveSessionExpires },
     );
     const sessionKey = [...store.data.keys()].find((key) =>
       key.endsWith(session.id),
@@ -873,7 +984,7 @@ test("endSessionAndDeletePushTargets() keeps the session and its targets when th
       tx,
       account.id,
       { service: "apns", token: apnsToken(46) },
-      { sessionId: session.id },
+      { sessionId: session.id, sessionExpires: liveSessionExpires },
     );
     assert.equal(await endSessionAndDeletePushTargets(tx, kv, session), false);
     assert.deepEqual(await listSessionTargets(tx, session.id), []);
@@ -1032,7 +1143,10 @@ test("registerPushNotificationTargetForSession() rolls back when the session can
       })
       .where(eq(actorTable.id, suspended.actor.id));
 
-    const register = (session: { id: Uuid; accountId: Uuid }, seed: number) =>
+    const register = (
+      session: { id: Uuid; accountId: Uuid; created: Date },
+      seed: number,
+    ) =>
       registerPushNotificationTargetForSession(tx, kv, session, {
         service: "apns",
         token: apnsToken(seed),
@@ -1124,6 +1238,7 @@ test("prunePushNotificationTargetsForEndedSessions() does not treat a failed ses
         service: "apns" as const,
         token: apnsToken(seed),
         sessionId,
+        sessionExpires: liveSessionExpires,
         apnsEnvironment: "production" as const,
       })),
     );
