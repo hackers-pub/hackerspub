@@ -14,6 +14,7 @@ import { generateUuidV7, type Uuid } from "@hackerspub/models/uuid";
 import { clearWebPushEnvConfigCacheForTesting } from "@hackerspub/models/webpush";
 import { eq } from "drizzle-orm";
 import { execute, parse } from "graphql";
+import type { ServerContext } from "./builder.ts";
 import { createYogaServer, schema } from "./mod.ts";
 import {
   createTestKv,
@@ -931,11 +932,35 @@ test("GraphQL authentication deletes APNS targets of invalidated sessions", asyn
       .where(eq(actorTable.id, banned.actor.id));
 
     const yoga = createYogaServer();
-    for (const sessionId of [
-      bannedSession.id,
-      organizationSession.id,
-      validSession.id,
-    ]) {
+    // Pass only the server context: `makeGuestContext()` also sets `session`
+    // and `account` to `undefined`, which would override the identity the
+    // server authenticates from the bearer token.
+    const {
+      altTextGenerator,
+      db,
+      disk,
+      email,
+      emailAuth,
+      emailFrom,
+      fedCtx,
+      request,
+    } = makeGuestContext(tx, { kv });
+    const serverContext: ServerContext = {
+      altTextGenerator,
+      db,
+      kv,
+      disk,
+      email,
+      emailAuth,
+      emailFrom,
+      fedCtx,
+      request,
+    };
+    for (const [sessionId, viewer] of [
+      [bannedSession.id, null],
+      [organizationSession.id, null],
+      [validSession.id, { username: "graphqlpushvalid" }],
+    ] as const) {
       const response = await yoga.fetch(
         new Request("http://localhost/graphql?no-propagate=true", {
           method: "POST",
@@ -945,10 +970,15 @@ test("GraphQL authentication deletes APNS targets of invalidated sessions", asyn
           },
           body: JSON.stringify({ query: "{ viewer { username } }" }),
         }),
-        makeGuestContext(tx, { kv }),
+        serverContext,
       );
       assert.equal(response.status, 200);
-      await response.json();
+      const payload = (await response.json()) as {
+        data?: { viewer: { username: string } | null };
+        errors?: unknown[];
+      };
+      assert.equal(payload.errors, undefined);
+      assert.deepEqual(payload.data, { viewer });
     }
 
     assert.deepEqual(

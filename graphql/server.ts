@@ -7,12 +7,8 @@ import type {
 } from "@hackerspub/models/schema";
 import { isActorBanned } from "@hackerspub/models/moderation";
 import { ensureSuspensionEndingNotification } from "@hackerspub/models/moderation-notification";
-import { deletePushNotificationTargetsForSession } from "@hackerspub/models/push";
-import {
-  deleteSession,
-  getSession,
-  sessionMatchesAccount,
-} from "@hackerspub/models/session";
+import { endSessionAndDeletePushTargets } from "@hackerspub/models/push-session";
+import { getSession, sessionMatchesAccount } from "@hackerspub/models/session";
 import { type Uuid, validateUuid } from "@hackerspub/models/uuid";
 import { getLogger } from "@logtape/logtape";
 import * as Sentry from "@sentry/node";
@@ -40,20 +36,25 @@ import { useSentry } from "./sentry-plugin.ts";
 const sentryEnabled = Boolean(process.env.SENTRY_DSN);
 const logger = getLogger(["hackerspub", "graphql", "server"]);
 
-/** Ends a session that can no longer authenticate, with its APNs targets. */
+/**
+ * Ends a session that can no longer authenticate, with its APNs targets.  The
+ * request is already treated as a guest, so a failure is only logged: the
+ * session and its targets are then both kept, and the next request carrying
+ * the session retries the invalidation (the periodic prune sweep also removes
+ * the targets).
+ */
 async function invalidateSession(
   db: ServerContext["db"],
   kv: ServerContext["kv"],
-  sessionId: Uuid,
+  session: { readonly id: Uuid; readonly accountId: Uuid },
 ): Promise<void> {
-  await deleteSession(kv, sessionId);
   try {
-    await deletePushNotificationTargetsForSession(db, sessionId);
+    await endSessionAndDeletePushTargets(db, kv, session);
   } catch (error) {
     logger.error(
-      "Failed to delete push notification targets of invalidated session " +
-        "{sessionId}: {error}",
-      { sessionId, error },
+      "Failed to invalidate session {sessionId} and its push notification " +
+        "targets; it will be retried on its next use: {error}",
+      { sessionId: session.id, accountId: session.accountId, error },
     );
   }
 }
@@ -105,7 +106,7 @@ export function createYogaServer(
           else if (account.kind !== "personal") {
             // Organization accounts are controlled through personal member
             // accounts. Any stale direct session must be invalidated.
-            await invalidateSession(db, kv, session.id);
+            await invalidateSession(db, kv, session);
             session = undefined;
             account = undefined;
           } else if (
@@ -113,7 +114,7 @@ export function createYogaServer(
             isActorBanned(account.actor)
           ) {
             // A ban invalidates existing sessions, not just new logins.
-            await invalidateSession(db, kv, session.id);
+            await invalidateSession(db, kv, session);
             session = undefined;
             account = undefined;
           } else if (

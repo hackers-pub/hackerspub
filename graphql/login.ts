@@ -14,12 +14,8 @@ import {
   verifyAuthentication,
 } from "@hackerspub/models/passkey";
 import { isActorBanned } from "@hackerspub/models/moderation";
-import { deletePushNotificationTargetsForSession } from "@hackerspub/models/push";
-import {
-  createSession,
-  deleteSession,
-  getSession,
-} from "@hackerspub/models/session";
+import { endSessionAndDeletePushTargets } from "@hackerspub/models/push-session";
+import { createSession, getSession } from "@hackerspub/models/session";
 import { consumeAuthThrottle } from "@hackerspub/models/auth-throttle";
 import {
   createEmailSigninToken,
@@ -664,17 +660,12 @@ builder.mutationFields((t) => ({
       if (currentSession == null) return null;
       const session = await getSession(ctx.kv, args.sessionId);
       if (session?.accountId !== currentSession.accountId) return null;
-      else if (!(await deleteSession(ctx.kv, args.sessionId))) return null;
       // The revoked session may be another device of the same account, so
-      // clean up by the revoked session id rather than the current one.
-      try {
-        await deletePushNotificationTargetsForSession(ctx.db, args.sessionId);
-      } catch (error) {
-        logger.error(
-          "Failed to delete push notification targets of revoked session " +
-            "{sessionId}: {error}",
-          { sessionId: args.sessionId, accountId: session.accountId, error },
-        );
+      // clean up by the revoked session rather than the current one.  Errors
+      // propagate: the session and its targets are then both kept, so the
+      // revocation can be retried.
+      if (!(await endSessionAndDeletePushTargets(ctx.db, ctx.kv, session))) {
+        return null;
       }
       return session;
     },

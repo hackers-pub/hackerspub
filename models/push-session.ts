@@ -1,9 +1,10 @@
 import { getLogger } from "@logtape/logtape";
-import { and, eq, gt, inArray, isNotNull, or } from "drizzle-orm";
+import { and, eq, gt, inArray, isNotNull, or, sql } from "drizzle-orm";
 import type Keyv from "keyv";
 import type { Database } from "./db.ts";
 import { isActorBanned } from "./moderation.ts";
 import {
+  deletePushNotificationTargetsForSession,
   registerPushNotificationTarget,
   type RegisterPushNotificationTargetInput,
 } from "./push.ts";
@@ -13,7 +14,12 @@ import {
   type PushNotificationTarget,
   pushNotificationTargetTable,
 } from "./schema.ts";
-import { getSession, type Session, sessionMatchesAccount } from "./session.ts";
+import {
+  deleteSession,
+  getSession,
+  type Session,
+  sessionMatchesAccount,
+} from "./session.ts";
 import type { Uuid } from "./uuid.ts";
 
 // Kept apart from push.ts: moderation.ts transitively imports the push
@@ -35,18 +41,68 @@ class SessionEndedError extends Error {
 }
 
 /**
+ * Loads what GraphQL authentication needs to decide whether a session of each
+ * account may still authenticate.
+ */
+async function selectSessionAccounts(db: Database, accountIds: Uuid[]) {
+  return await db
+    .select({
+      id: accountTable.id,
+      kind: accountTable.kind,
+      emailLoginEnabled: accountTable.emailLoginEnabled,
+      emailSessionGeneration: accountTable.emailSessionGeneration,
+      suspended: actorTable.suspended,
+      suspendedUntil: actorTable.suspendedUntil,
+    })
+    .from(accountTable)
+    .innerJoin(actorTable, eq(actorTable.accountId, accountTable.id))
+    .where(inArray(accountTable.id, accountIds));
+}
+
+type SessionAccount = Awaited<ReturnType<typeof selectSessionAccounts>>[number];
+
+/**
+ * Whether `session` would still pass GraphQL authentication as `accountId`
+ * (see `createYogaServer()` in graphql/server.ts): the account exists, the
+ * session matches it (including the legacy email-session generation default),
+ * and the account's actor is not banned.
+ */
+function sessionCanAuthenticate(
+  session: Session | undefined,
+  accountId: Uuid,
+  account: SessionAccount | undefined,
+  now: Date,
+): boolean {
+  return (
+    session != null &&
+    account != null &&
+    session.accountId === accountId &&
+    sessionMatchesAccount(session, account) &&
+    !isActorBanned(account, now)
+  );
+}
+
+/**
  * Registers a push notification target on behalf of an authenticated login
  * session.  APNs targets are bound to `session`, and before the write commits
- * the session is looked up again: if it was signed out, revoked, or
- * invalidated after the request authenticated, the write is rolled back and
+ * the session is checked again the way GraphQL authentication checks it: if it
+ * was signed out, revoked, or invalidated, or can no longer authenticate (for
+ * example its email-session generation was bumped or the actor was banned)
+ * after the request authenticated, the write is rolled back and
  * `session_ended` is returned.  Rolling back (rather than deleting afterwards)
  * keeps a registration of the same token by another, live session intact.
  *
- * Session-ending code paths delete the session from the key-value store
- * before deleting its APNs targets.  If the session is still present when
- * checked, its later target deletion waits for this transaction's row lock
- * and then removes the committed target; if it is already gone, nothing is
- * committed.  Either way a target never outlives its session.
+ * The registration transaction locks the account row (`select ... for
+ * update`) before writing, and performs the re-check while holding that lock.
+ * Session-ending code paths go through {@link endSessionAndDeletePushTargets},
+ * which takes the same account row lock before deleting the session's targets
+ * and only then deletes the session from the key-value store.  A plain
+ * `DELETE` would not wait for this transaction's uncommitted insert, so the
+ * lock is what serializes the two: if registration locks first, session end
+ * waits for it to commit and then deletes the committed target; if session
+ * end locks first, the session is gone by the time registration re-checks it
+ * and the write is rolled back.  Either way a target never outlives its
+ * session.
  */
 export async function registerPushNotificationTargetForSession(
   db: Database,
@@ -62,11 +118,27 @@ export async function registerPushNotificationTargetForSession(
       input,
       {
         sessionId: session.id,
-        async beforeCommit(_tx, written) {
+        async beforeCommit(tx, written) {
           // FCM and Web Push targets are not bound to sessions.
           if (written.service !== "apns") return;
           const current = await getSession(kv, session.id);
-          if (current == null || current.accountId !== session.accountId) {
+          // Read through the registration transaction, which holds the
+          // account row lock, so the account row (kind, email login, session
+          // generation) cannot change under the check.  The actor row is not
+          // locked: a ban committing after this read is left to the prune
+          // sweep and to authentication, which invalidates the session.
+          const [account] =
+            current == null
+              ? []
+              : await selectSessionAccounts(tx, [session.accountId]);
+          if (
+            !sessionCanAuthenticate(
+              current,
+              session.accountId,
+              account,
+              new Date(),
+            )
+          ) {
             throw new SessionEndedError();
           }
         },
@@ -83,6 +155,35 @@ export async function registerPushNotificationTargetForSession(
   }
   if (target == null) return { status: "invalid" };
   return { status: "registered", target };
+}
+
+/**
+ * Ends a login session together with its session-bound APNs targets, in one
+ * transaction: it locks the session's account row (the lock that
+ * {@link registerPushNotificationTargetForSession} takes), deletes the
+ * session's APNs targets, and deletes the session from the key-value store as
+ * the last step before committing.
+ *
+ * If deleting the targets or the session fails, the transaction rolls back and
+ * the error propagates: the session and its targets both remain, so ending the
+ * session can be retried.  (Should the commit itself fail after the session was
+ * deleted, the orphaned targets are removed by
+ * {@link prunePushNotificationTargetsForEndedSessions}.)
+ * @returns Whether the session was present in the key-value store and deleted.
+ *          The session's targets are deleted either way.
+ */
+export async function endSessionAndDeletePushTargets(
+  db: Database,
+  kv: Keyv,
+  session: Pick<Session, "id" | "accountId">,
+): Promise<boolean> {
+  return await db.transaction(async (tx) => {
+    await tx.execute(
+      sql`select id from "account" where id = ${session.accountId} for update`,
+    );
+    await deletePushNotificationTargetsForSession(tx, session.id);
+    return await deleteSession(kv, session.id);
+  });
 }
 
 export interface PruneSessionBoundPushTargetsOptions {
@@ -105,6 +206,16 @@ export interface PruneSessionBoundPushTargetsResult {
  * deleted when its session is missing, belongs to a different account, or
  * would be rejected by GraphQL authentication (account missing, session no
  * longer matching the account, or the account's actor banned).
+ *
+ * A failed session read must not look like a missing session.  Keyv adapters
+ * such as `@keyv/redis` report a read failure by emitting `error` on the store
+ * (which `Keyv` re-emits on itself) and resolving `undefined`, unless errors
+ * are configured to throw.  The sweep therefore listens for `error` on `kv`
+ * while reading each page's sessions; if any error is emitted meanwhile
+ * (including one from an unrelated concurrent operation on the same `Keyv`
+ * instance, which errs on the side of keeping targets), nothing from that
+ * page is deleted and the sweep stops by throwing.  Deletions made for
+ * earlier, cleanly read pages stand.
  */
 export async function prunePushNotificationTargetsForEndedSessions(
   db: Database,
@@ -143,43 +254,63 @@ export async function prunePushNotificationTargetsForEndedSessions(
     cursor = targets[targets.length - 1].id;
 
     const sessionIds = [...new Set(targets.map((target) => target.sessionId!))];
-    const sessions = new Map(
-      await Promise.all(
-        sessionIds.map(
-          async (sessionId) =>
-            [sessionId, await getSession(kv, sessionId)] as const,
+    const sessionErrors: unknown[] = [];
+    const onSessionError = (error: unknown) => {
+      sessionErrors.push(error);
+    };
+    kv.on("error", onSessionError);
+    let sessions: Map<Uuid, Session | undefined>;
+    try {
+      sessions = new Map(
+        await Promise.all(
+          sessionIds.map(
+            async (sessionId) =>
+              [sessionId, await getSession(kv, sessionId)] as const,
+          ),
         ),
-      ),
-    );
+      );
+    } finally {
+      kv.off("error", onSessionError);
+    }
+    if (sessionErrors.length > 0) {
+      logger.error(
+        "The key-value store reported {failures} error(s) while reading " +
+          "{sessions} session(s) for pruning session-bound APNs push targets; " +
+          "stopped without deleting any of the {targets} target(s) of this " +
+          "page ({deleted} deleted from earlier pages): {error}",
+        {
+          failures: sessionErrors.length,
+          targets: targets.length,
+          sessions: sessionIds.length,
+          deleted,
+          scanned,
+          error: sessionErrors[0],
+        },
+      );
+      throw new Error(
+        `The key-value store reported ${sessionErrors.length} error(s) while ` +
+          "reading sessions for pruning session-bound APNs push targets; " +
+          "stopped without deleting this page's targets " +
+          `(${deleted} target(s) deleted from earlier pages).`,
+        { cause: sessionErrors[0] },
+      );
+    }
     const accountIds = [...new Set(targets.map((target) => target.accountId))];
     const accounts = new Map(
-      (
-        await db
-          .select({
-            id: accountTable.id,
-            kind: accountTable.kind,
-            emailLoginEnabled: accountTable.emailLoginEnabled,
-            emailSessionGeneration: accountTable.emailSessionGeneration,
-            suspended: actorTable.suspended,
-            suspendedUntil: actorTable.suspendedUntil,
-          })
-          .from(accountTable)
-          .innerJoin(actorTable, eq(actorTable.accountId, accountTable.id))
-          .where(inArray(accountTable.id, accountIds))
-      ).map((account) => [account.id, account] as const),
+      (await selectSessionAccounts(db, accountIds)).map(
+        (account) => [account.id, account] as const,
+      ),
     );
 
-    const ended = targets.filter((target) => {
-      const session = sessions.get(target.sessionId!);
-      const account = accounts.get(target.accountId);
-      return (
-        session == null ||
-        account == null ||
-        session.accountId !== target.accountId ||
-        !sessionMatchesAccount(session, account) ||
-        isActorBanned(account, now)
-      );
-    });
+    const ended = targets.filter(
+      (target) =>
+        !sessionCanAuthenticate(
+          sessions.get(target.sessionId!),
+          target.accountId,
+          accounts.get(target.accountId),
+          now,
+        ),
+    );
     if (ended.length > 0) {
       // Match the observed session and account as well, so a token that was
       // re-registered by a live session in the meantime is kept.
