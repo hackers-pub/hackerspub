@@ -231,6 +231,7 @@ export const SCHEDULED_WORKER_JOB_NAMES = [
   "prune-transactional-outbox",
   "prune-article-view-deduplications",
   "distribute-invitations",
+  "prune-session-bound-push-targets",
 ] as const;
 
 export type ScheduledWorkerJobName =

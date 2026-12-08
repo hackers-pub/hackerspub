@@ -66,6 +66,17 @@ export const pushNotificationServiceEnum = pgEnum("push_notification_service", [
 export type PushNotificationService =
   (typeof pushNotificationServiceEnum.enumValues)[number];
 
+/**
+ * APNs environment that issued a device token.  Development builds receive
+ * sandbox tokens, which only the sandbox APNs host accepts.
+ */
+export const apnsEnvironmentEnum = pgEnum("apns_environment", [
+  "production",
+  "sandbox",
+]);
+
+export type ApnsEnvironment = (typeof apnsEnvironmentEnum.enumValues)[number];
+
 export const notificationDigestFrequencyEnum = pgEnum(
   "notification_digest_frequency",
   ["daily", "weekly"],
@@ -2853,6 +2864,25 @@ export const pushNotificationTargetTable = pgTable(
     p256dh: text(),
     auth: text(),
     expirationTime: timestamp("expiration_time", { withTimezone: true }),
+    /**
+     * Login session that registered an APNs target.  The target is removed
+     * when that session ends.  Always `null` for FCM and Web Push targets.
+     */
+    sessionId: uuid("session_id").$type<Uuid>(),
+    /**
+     * When the login session in {@link sessionId} expires at the latest
+     * (its creation time plus the session lifetime).  Sessions expire
+     * silently in the key-value store, so APNs delivery skips a target once
+     * this has passed without reading the session.  Set whenever
+     * `session_id` is set and `null` otherwise.
+     */
+    sessionExpires: timestamp("session_expires", { withTimezone: true }),
+    /**
+     * APNs environment of the device token.  `null` means production
+     * (rows registered before the column existed).  Always `null` for FCM
+     * and Web Push targets.
+     */
+    apnsEnvironment: apnsEnvironmentEnum("apns_environment"),
     created: timestamp({ withTimezone: true })
       .notNull()
       .default(currentTimestamp),
@@ -2862,6 +2892,7 @@ export const pushNotificationTargetTable = pgTable(
   },
   (table) => [
     index().on(table.accountId),
+    index().on(table.sessionId),
     uniqueIndex("push_notification_target_service_token_unique")
       .on(table.service, table.token)
       .where(isNotNull(table.token)),

@@ -1,12 +1,23 @@
-import { and, count, eq, inArray, isNotNull, sql } from "drizzle-orm";
+import {
+  and,
+  count,
+  eq,
+  inArray,
+  isNotNull,
+  isNull,
+  or,
+  sql,
+} from "drizzle-orm";
 import { isSSRFSafeURL } from "ssrfcheck";
 import type { Database } from "./db.ts";
 import {
+  type ApnsEnvironment,
   type NewPushNotificationTarget,
   type PushNotificationService,
   type PushNotificationTarget,
   pushNotificationTargetTable,
 } from "./schema.ts";
+import { withSessionQueryErrorsRedacted } from "./session-query-error.ts";
 import { generateUuidV7, type Uuid } from "./uuid.ts";
 
 const APNS_DEVICE_TOKEN_PATTERN = /^[0-9a-f]{64}$/;
@@ -26,12 +37,65 @@ export interface RegisterPushNotificationTargetInput {
   service: PushNotificationService;
   token?: string | null;
   subscription?: WebPushSubscriptionInput | null;
+  /**
+   * APNs environment that issued `token`.  Defaults to `"production"` for
+   * APNs targets and must be omitted for other services.
+   */
+  apnsEnvironment?: ApnsEnvironment | null;
 }
+
+interface PushNotificationTargetSessionBinding {
+  /**
+   * Login session registering the target.  Stored for APNs targets only, so
+   * that ending the session also removes the target.
+   */
+  sessionId: Uuid;
+  /**
+   * When that session expires at the latest.  Stored with `sessionId` (APNs
+   * only) so that delivery stops once the session has silently expired in
+   * the key-value store, without reading the session.
+   */
+  sessionExpires: Date;
+}
+
+interface PushNotificationTargetNoSessionBinding {
+  sessionId?: null;
+  sessionExpires?: null;
+}
+
+export type RegisterPushNotificationTargetOptions = (
+  | PushNotificationTargetSessionBinding
+  | PushNotificationTargetNoSessionBinding
+) & {
+  /**
+   * Called inside the registration transaction after the target is written
+   * and before it commits, while the target row is still locked.  Throwing
+   * rolls the registration back, leaving any previous registration of the
+   * same token untouched.
+   */
+  beforeCommit?: (
+    tx: Database,
+    target: PushNotificationTarget,
+  ) => Promise<void>;
+};
+
+const APNS_ENVIRONMENTS: readonly ApnsEnvironment[] = ["production", "sandbox"];
 
 export interface UnregisterPushNotificationTargetInput {
   service: PushNotificationService;
   token?: string | null;
   endpoint?: string | null;
+}
+
+export interface UnregisterPushNotificationTargetOptions {
+  /**
+   * Login session requesting the removal.  When given, an APNs target is only
+   * removed if it is bound to this session or to no session at all (a legacy
+   * registration), so a delayed request from an older session cannot remove
+   * a token that a newer session has since re-registered.  Ignored for FCM
+   * and Web Push targets, which are not bound to sessions.
+   */
+  sessionId?: Uuid | null;
 }
 
 export function normalizeApnsDeviceToken(deviceToken: string): string | null {
@@ -158,17 +222,38 @@ function normalizeWebPushSubscription(
 function buildTargetValues(
   accountId: Uuid,
   input: RegisterPushNotificationTargetInput,
+  options: RegisterPushNotificationTargetOptions,
 ): NewPushNotificationTarget | null {
+  if (input.service !== "apns" && input.apnsEnvironment != null) return null;
   switch (input.service) {
     case "apns": {
       const token =
         input.token == null ? null : normalizeApnsDeviceToken(input.token);
       if (token == null) return null;
+      const apnsEnvironment = input.apnsEnvironment ?? "production";
+      if (!APNS_ENVIRONMENTS.includes(apnsEnvironment)) return null;
+      // A session binding needs its expiry, or delivery would skip the
+      // target forever; the types require both, this guards untyped callers.
+      const sessionId = options.sessionId ?? null;
+      const sessionExpires = options.sessionExpires ?? null;
+      if (
+        (sessionId == null) !== (sessionExpires == null) ||
+        (sessionExpires != null &&
+          !(
+            sessionExpires instanceof Date &&
+            Number.isFinite(sessionExpires.getTime())
+          ))
+      ) {
+        return null;
+      }
       return {
         id: generateUuidV7(),
         accountId,
         service: "apns",
         token,
+        sessionId,
+        sessionExpires,
+        apnsEnvironment,
       };
     }
     case "fcm": {
@@ -252,75 +337,89 @@ export async function registerPushNotificationTarget(
   db: Database,
   accountId: Uuid,
   input: RegisterPushNotificationTargetInput,
+  options: RegisterPushNotificationTargetOptions = {},
 ): Promise<PushNotificationTarget | undefined> {
-  const values = buildTargetValues(accountId, input);
+  const values = buildTargetValues(accountId, input, options);
   if (values == null) return undefined;
 
-  return await db.transaction(async (tx) => {
-    await tx.execute(
-      sql`select id from "account" where id = ${accountId} for update`,
-    );
+  // The upsert binds the session ID, so keep it out of query errors.
+  return await withSessionQueryErrorsRedacted(() =>
+    db.transaction(async (tx) => {
+      await tx.execute(
+        sql`select id from "account" where id = ${accountId} for update`,
+      );
 
-    const existingTargets = await tx
-      .select({
-        accountId: pushNotificationTargetTable.accountId,
-      })
-      .from(pushNotificationTargetTable)
-      .where(buildTargetWhere(values))
-      .limit(1);
-    const existingTarget = existingTargets[0];
-    if (existingTarget?.accountId !== accountId) {
-      await evictOldestTargetIfNeeded(tx, accountId, values.service);
-    }
+      const existingTargets = await tx
+        .select({
+          accountId: pushNotificationTargetTable.accountId,
+        })
+        .from(pushNotificationTargetTable)
+        .where(buildTargetWhere(values))
+        .limit(1);
+      const existingTarget = existingTargets[0];
+      if (existingTarget?.accountId !== accountId) {
+        await evictOldestTargetIfNeeded(tx, accountId, values.service);
+      }
 
-    const rows = await tx
-      .insert(pushNotificationTargetTable)
-      .values(values)
-      .onConflictDoUpdate({
-        target:
-          values.service === "web_push"
-            ? pushNotificationTargetTable.endpoint
-            : [
-                pushNotificationTargetTable.service,
-                pushNotificationTargetTable.token,
-              ],
-        set: {
-          accountId,
-          token: values.token ?? null,
-          endpoint: values.endpoint ?? null,
-          p256dh: values.p256dh ?? null,
-          auth: values.auth ?? null,
-          expirationTime: values.expirationTime ?? null,
-          updated: sql`CURRENT_TIMESTAMP`,
-        },
-        targetWhere:
-          values.service === "web_push"
-            ? isNotNull(pushNotificationTargetTable.endpoint)
-            : isNotNull(pushNotificationTargetTable.token),
-      })
-      .returning();
-    return rows[0];
-  });
+      const rows = await tx
+        .insert(pushNotificationTargetTable)
+        .values(values)
+        .onConflictDoUpdate({
+          target:
+            values.service === "web_push"
+              ? pushNotificationTargetTable.endpoint
+              : [
+                  pushNotificationTargetTable.service,
+                  pushNotificationTargetTable.token,
+                ],
+          set: {
+            accountId,
+            token: values.token ?? null,
+            endpoint: values.endpoint ?? null,
+            p256dh: values.p256dh ?? null,
+            auth: values.auth ?? null,
+            expirationTime: values.expirationTime ?? null,
+            sessionId: values.sessionId ?? null,
+            sessionExpires: values.sessionExpires ?? null,
+            apnsEnvironment: values.apnsEnvironment ?? null,
+            updated: sql`CURRENT_TIMESTAMP`,
+          },
+          targetWhere:
+            values.service === "web_push"
+              ? isNotNull(pushNotificationTargetTable.endpoint)
+              : isNotNull(pushNotificationTargetTable.token),
+        })
+        .returning();
+      const target = rows[0];
+      if (target != null) await options.beforeCommit?.(tx, target);
+      return target;
+    }),
+  );
 }
 
 export async function unregisterPushNotificationTarget(
   db: Database,
   accountId: Uuid,
   input: UnregisterPushNotificationTargetInput,
+  options: UnregisterPushNotificationTargetOptions = {},
 ): Promise<boolean> {
-  const where = buildUnregisterTargetWhere(accountId, input);
+  const where = buildUnregisterTargetWhere(accountId, input, options);
   if (where == null) return false;
 
-  const rows = await db
-    .delete(pushNotificationTargetTable)
-    .where(where)
-    .returning({ id: pushNotificationTargetTable.id });
+  // The condition may bind the session ID, so keep it out of query errors.
+  const rows = await withSessionQueryErrorsRedacted(() =>
+    db
+      .delete(pushNotificationTargetTable)
+      .where(where)
+      .returning({ id: pushNotificationTargetTable.id }),
+  );
   return rows.length > 0;
 }
 
 function buildUnregisterTargetWhere(
   accountId: Uuid,
   input: UnregisterPushNotificationTargetInput,
+  options: UnregisterPushNotificationTargetOptions,
 ) {
   switch (input.service) {
     case "apns": {
@@ -331,6 +430,12 @@ function buildUnregisterTargetWhere(
         eq(pushNotificationTargetTable.accountId, accountId),
         eq(pushNotificationTargetTable.service, "apns"),
         eq(pushNotificationTargetTable.token, token),
+        options.sessionId == null
+          ? undefined
+          : or(
+              eq(pushNotificationTargetTable.sessionId, options.sessionId),
+              isNull(pushNotificationTargetTable.sessionId),
+            ),
       );
     }
     case "fcm": {
@@ -377,6 +482,30 @@ export async function deleteStalePushNotificationTargets(
         inArray(column, values),
       ),
     );
+}
+
+/**
+ * Deletes the APNs targets registered by a login session.  Call this when the
+ * session ends (sign-out, revocation, or server-side invalidation).  FCM and
+ * Web Push targets are not bound to sessions and are left untouched.
+ * @returns The number of deleted targets.
+ */
+export async function deletePushNotificationTargetsForSession(
+  db: Database,
+  sessionId: Uuid,
+): Promise<number> {
+  const rows = await withSessionQueryErrorsRedacted(() =>
+    db
+      .delete(pushNotificationTargetTable)
+      .where(
+        and(
+          eq(pushNotificationTargetTable.service, "apns"),
+          eq(pushNotificationTargetTable.sessionId, sessionId),
+        ),
+      )
+      .returning({ id: pushNotificationTargetTable.id }),
+  );
+  return rows.length;
 }
 
 export function pushTargetHasToken(

@@ -32,9 +32,29 @@ export function redactDeviceToken(value: unknown): unknown {
   )}`;
 }
 
+// Login session IDs are bearer credentials (sent as `Authorization: Bearer`),
+// so local sinks hide them completely instead of keeping a correlation suffix.
+const SESSION_ID_FIELD = /^(?:login[-_]?)?session[-_]?ids?$/i;
+const DEVICE_TOKEN_FIELD = /^(?:apns[-_]?)?device[-_]?token$/i;
+
+/** Applies the redaction of the local (console and file) sinks. */
+function redactLocalSink(sink: Sink): Sink {
+  return redactByField(
+    redactByField(sink, {
+      fieldPatterns: [DEVICE_TOKEN_FIELD],
+      action: redactDeviceToken,
+    }),
+    {
+      fieldPatterns: [SESSION_ID_FIELD],
+      action: () => "[REDACTED]",
+    },
+  );
+}
+
 // Field patterns whose values must never reach Sentry in the clear: the
-// sign-in/sign-up token data, session/bearer tokens, web push keys, and device
-// tokens. Redaction is recursive and also rewrites matching placeholders.
+// sign-in/sign-up token data, session/bearer tokens and login session IDs, web
+// push keys, and device tokens. Redaction is recursive and also rewrites
+// matching placeholders.
 export const SENTRY_REDACT_FIELDS: RegExp[] = [
   /token/i,
   /code/i,
@@ -44,6 +64,7 @@ export const SENTRY_REDACT_FIELDS: RegExp[] = [
   /authorization/i,
   /p256dh/i,
   /auth/i,
+  /session[-_]?id/i,
 ];
 
 export async function configureLogging(options: LoggingOptions): Promise<void> {
@@ -56,12 +77,8 @@ export async function configureLogging(options: LoggingOptions): Promise<void> {
   const secretKey = environment.SECRET_KEY || null;
   const sentryEnabled = Boolean(environment.SENTRY_DSN);
   const sinks: Record<string, Sink> = {
-    console: redactByField(
+    console: redactLocalSink(
       getStreamSink(stderr, { formatter: ansiColorFormatter }),
-      {
-        fieldPatterns: [/^(?:apns[-_]?)?device[-_]?token$/i],
-        action: redactDeviceToken,
-      },
     ),
   };
 
@@ -88,12 +105,8 @@ export async function configureLogging(options: LoggingOptions): Promise<void> {
     }
   }
   if (logFile != null) {
-    sinks.file = redactByField(
+    sinks.file = redactLocalSink(
       getFileSink(logFile, { formatter: jsonLinesFormatter }),
-      {
-        fieldPatterns: [/^(?:apns[-_]?)?device[-_]?token$/i],
-        action: redactDeviceToken,
-      },
     );
   }
   const loggerSinks = [

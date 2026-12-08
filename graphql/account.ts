@@ -32,6 +32,7 @@ import {
 import { persistActor, syncActorFromAccount } from "@hackerspub/models/actor";
 import type { Locale } from "@hackerspub/models/i18n";
 import { renderMarkup } from "@hackerspub/models/markup";
+import { countUnreadNotifications } from "@hackerspub/models/notification";
 import {
   assertPersonalAccountDeletionPreservesOrganizations,
   LastOrganizationAdminError,
@@ -800,33 +801,7 @@ export const Account = builder.drizzleNode("accountTable", {
         },
       },
       async resolve(account, _, ctx) {
-        return ctx.db.$count(
-          notificationTable,
-          and(
-            eq(notificationTable.accountId, account.id),
-            sql`${notificationTable.created} > COALESCE(
-              (
-                SELECT ${accountTable.notificationRead}
-                FROM ${accountTable}
-                WHERE ${accountTable.id} = ${account.id}
-              ),
-              '-infinity'::timestamptz
-            )`,
-            or(
-              gt(
-                ctx.db.$count(
-                  actorTable,
-                  sql`${actorTable.id} = ANY(${notificationTable.actorIds})`,
-                ),
-                0,
-              ),
-              and(
-                eq(notificationTable.type, "invitation_granted"),
-                sql`cardinality(${notificationTable.actorIds}) = 0`,
-              ),
-            ),
-          ),
-        );
+        return countUnreadNotifications(ctx.db, account.id);
       },
     }),
   }),

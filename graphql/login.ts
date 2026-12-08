@@ -14,11 +14,8 @@ import {
   verifyAuthentication,
 } from "@hackerspub/models/passkey";
 import { isActorBanned } from "@hackerspub/models/moderation";
-import {
-  createSession,
-  deleteSession,
-  getSession,
-} from "@hackerspub/models/session";
+import { endSessionAndDeletePushTargets } from "@hackerspub/models/push-session";
+import { createSession, getSession } from "@hackerspub/models/session";
 import { consumeAuthThrottle } from "@hackerspub/models/auth-throttle";
 import {
   createEmailSigninToken,
@@ -663,8 +660,14 @@ builder.mutationFields((t) => ({
       if (currentSession == null) return null;
       const session = await getSession(ctx.kv, args.sessionId);
       if (session?.accountId !== currentSession.accountId) return null;
-      else if (await deleteSession(ctx.kv, args.sessionId)) return session;
-      return null;
+      // The revoked session may be another device of the same account, so
+      // clean up by the revoked session rather than the current one.  Errors
+      // propagate: the session and its targets are then both kept, so the
+      // revocation can be retried.
+      if (!(await endSessionAndDeletePushTargets(ctx.db, ctx.kv, session))) {
+        return null;
+      }
+      return session;
     },
   }),
 

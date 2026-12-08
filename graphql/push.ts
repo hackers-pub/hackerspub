@@ -4,12 +4,13 @@ import {
   normalizeFcmDeviceToken,
   normalizeWebPushEndpoint,
   normalizeWebPushKey,
-  registerPushNotificationTarget,
   unregisterPushNotificationTarget,
   WEB_PUSH_AUTH_SECRET_BYTES,
   WEB_PUSH_P256DH_KEY_BYTES,
 } from "@hackerspub/models/push";
+import { registerPushNotificationTargetForSession } from "@hackerspub/models/push-session";
 import type {
+  ApnsEnvironment as ApnsEnvironmentValue,
   PushNotificationPreviewPolicy as PreviewPolicy,
   PushNotificationService as Service,
 } from "@hackerspub/models/schema";
@@ -65,6 +66,41 @@ export const PushNotificationPreviewPolicy = builder.enumType(
     } as const,
   },
 );
+
+export const ApnsEnvironment = builder.enumType("ApnsEnvironment", {
+  description:
+    "APNs environment that issued a device token. Apple only accepts a token " +
+    "on the APNs host of the environment that issued it, so iOS clients must " +
+    "report the environment of the build (from the `aps-environment` " +
+    "entitlement) when registering an `APNS` target.",
+  values: {
+    PRODUCTION: {
+      description:
+        "Token issued to an App Store, TestFlight, or other distribution " +
+        "build. Delivered through the production APNs host by default, or " +
+        "through the host set by `APNS_HOST` when the deployment overrides " +
+        "it (sandbox hosts are ignored for production tokens).",
+    },
+    SANDBOX: {
+      description:
+        "Token issued to a development build (for example a debug build or " +
+        "the simulator). Delivered through the APNs sandbox host.",
+    },
+  } as const,
+});
+
+function fromApnsEnvironment(
+  environment: typeof ApnsEnvironment.$inferType,
+): ApnsEnvironmentValue {
+  return environment === "PRODUCTION"
+    ? "production"
+    : environment === "SANDBOX"
+      ? "sandbox"
+      : assertNever(
+          environment,
+          `Invalid \`ApnsEnvironment\`: "${environment}"`,
+        );
+}
 
 export function toPushNotificationService(
   service: Service,
@@ -144,7 +180,12 @@ builder.relayMutationField(
     description:
       "Register or refresh a push notification target for the authenticated " +
       "viewer. `APNS` and `FCM` require `token`; `WEB_PUSH` requires " +
-      "`endpoint`, `p256dh`, and `auth` from the browser `PushSubscription`.",
+      "`endpoint`, `p256dh`, and `auth` from the browser `PushSubscription`. " +
+      "`APNS` targets are bound to the session that registers them and are " +
+      "removed when that session is signed out, revoked, or invalidated, so " +
+      "clients should register again after signing in. Registering an " +
+      "existing `APNS` token again rebinds it to the current account and " +
+      "session.",
     inputFields: (t) => ({
       service: t.field({
         type: PushNotificationService,
@@ -178,13 +219,28 @@ builder.relayMutationField(
           "Optional browser subscription expiration time. `null` means the " +
           "browser did not provide an expiration.",
       }),
+      apnsEnvironment: t.field({
+        type: ApnsEnvironment,
+        required: false,
+        description:
+          "APNs environment that issued `token`. Only valid for `APNS`; " +
+          "omitting it means `PRODUCTION`. Debug and simulator builds must " +
+          "send `SANDBOX`, otherwise delivery fails and the token is " +
+          "discarded. Supplying it for `FCM` or `WEB_PUSH` returns an " +
+          "`InvalidInputError` for `apnsEnvironment`.",
+      }),
     }),
   },
   {
     description:
       "Register or refresh a push notification target for the authenticated " +
       "viewer. `APNS` and `FCM` require `token`; `WEB_PUSH` requires " +
-      "`endpoint`, `p256dh`, and `auth` from the browser `PushSubscription`.",
+      "`endpoint`, `p256dh`, and `auth` from the browser `PushSubscription`. " +
+      "`APNS` targets are bound to the session that registers them and are " +
+      "removed when that session is signed out, revoked, or invalidated, so " +
+      "clients should register again after signing in. Registering an " +
+      "existing `APNS` token again rebinds it to the current account and " +
+      "session.",
     errors: {
       types: [NotAuthenticatedError, InvalidInputError],
       union: {
@@ -199,6 +255,9 @@ builder.relayMutationField(
       if (session == null) throw new NotAuthenticatedError();
 
       const service = fromPushNotificationService(args.input.service);
+      if (service !== "apns" && args.input.apnsEnvironment != null) {
+        throw new InvalidInputError("apnsEnvironment");
+      }
       let endpoint = args.input.endpoint;
       let p256dh = args.input.p256dh;
       let auth = args.input.auth;
@@ -243,12 +302,17 @@ builder.relayMutationField(
         throw new InvalidInputError("token");
       }
 
-      const result = await registerPushNotificationTarget(
+      const result = await registerPushNotificationTargetForSession(
         ctx.db,
-        session.accountId,
+        ctx.kv,
+        session,
         {
           service,
           token: args.input.token,
+          apnsEnvironment:
+            service === "apns" && args.input.apnsEnvironment != null
+              ? fromApnsEnvironment(args.input.apnsEnvironment)
+              : null,
           subscription:
             service === "web_push"
               ? {
@@ -260,10 +324,16 @@ builder.relayMutationField(
               : null,
         },
       );
-      if (result == null) {
-        throw new InvalidInputError("service");
+      switch (result.status) {
+        case "registered":
+          return result.target;
+        case "invalid":
+          throw new InvalidInputError("service");
+        case "session_ended":
+          throw new NotAuthenticatedError();
+        default:
+          return assertNever(result);
       }
-      return result;
     },
   },
   {
@@ -319,7 +389,10 @@ builder.relayMutationField(
     description:
       "Remove a push notification target owned by the authenticated viewer. " +
       "`APNS` and `FCM` identify targets by `token`; `WEB_PUSH` identifies " +
-      "targets by `endpoint`.",
+      "targets by `endpoint`. An `APNS` target is only removed when it was " +
+      "registered by the calling session (or predates session binding), so a " +
+      "delayed request from an older session cannot remove a token that a " +
+      "newer session has registered again.",
     inputFields: (t) => ({
       service: t.field({
         type: PushNotificationService,
@@ -343,7 +416,10 @@ builder.relayMutationField(
     description:
       "Remove a push notification target owned by the authenticated viewer. " +
       "`APNS` and `FCM` identify targets by `token`; `WEB_PUSH` identifies " +
-      "targets by `endpoint`.",
+      "targets by `endpoint`. An `APNS` target is only removed when it was " +
+      "registered by the calling session (or predates session binding), so a " +
+      "delayed request from an older session cannot remove a token that a " +
+      "newer session has registered again.",
     errors: {
       types: [NotAuthenticatedError, InvalidInputError],
       union: {
@@ -384,6 +460,7 @@ builder.relayMutationField(
           token,
           endpoint,
         },
+        { sessionId: session.id },
       );
       return {
         service,
@@ -423,7 +500,8 @@ builder.relayMutationField(
       unregistered: t.boolean({
         description:
           "`true` when an owned target was deleted. `false` when the target " +
-          "did not exist or belonged to a different account.",
+          "did not exist, belonged to a different account, or (for `APNS`) " +
+          "was registered by a different session.",
         resolve(result) {
           return result.unregistered;
         },
