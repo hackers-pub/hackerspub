@@ -7,8 +7,10 @@ import {
   applicationTaskProbe,
   articleTranslationTask,
   articleSummaryTask,
+  feedRefillTask,
   scheduledWorkerTask,
 } from "@hackerspub/models/tasks";
+import { executeFeedRefill } from "@hackerspub/models/timeline";
 import { builder } from "./builder.ts";
 import { getFedifyContext, toApplicationContext } from "./context.ts";
 import { registerApplicationTask } from "./task-registry.ts";
@@ -36,6 +38,13 @@ registerApplicationTask(
   articleSummaryTask,
   toApplicationContext,
   executeArticleSummary,
+);
+
+registerApplicationTask(
+  builder,
+  feedRefillTask,
+  toApplicationContext,
+  executeFeedRefill,
 );
 
 registerApplicationTask(

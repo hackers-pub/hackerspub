@@ -1,18 +1,25 @@
 import assert from "node:assert";
 import { describe, it } from "node:test";
-import type { InboxContext } from "@fedify/fedify";
+import { type InboxContext, MemoryKvStore } from "@fedify/fedify";
+import { builder } from "../mod.ts";
+import { TransactionalOutboxQueue } from "../outbox-queue.ts";
 import {
   Accept,
   type Delete,
-  type Follow,
+  Follow,
   Note,
   QuoteAuthorization,
   type Reject,
 } from "@fedify/vocab";
 import { eq } from "drizzle-orm";
 import type { ContextData } from "@hackerspub/models/context";
-import { postTable, quoteRequestTable } from "@hackerspub/models/schema";
+import {
+  followingTable,
+  postTable,
+  quoteRequestTable,
+} from "@hackerspub/models/schema";
 import { generateUuidV7 } from "@hackerspub/models/uuid";
+import { waitForTaskCondition } from "../../test/application-tasks.ts";
 import {
   createFedCtx,
   insertAccountWithActor,
@@ -476,4 +483,88 @@ describe("transactional inbox dispatch", () => {
       assert.equal(dereferenced, false);
     });
   });
+});
+
+describe("feed refill on remote follow acceptance", () => {
+  for (const acceptByIri of [true, false]) {
+    it(`queues once after accepting by ${acceptByIri ? "IRI" : "actor pair"}`, async () => {
+      await withRollback(async (tx) => {
+        const remote = await insertRemoteActor(tx, {
+          username: "refillremote",
+          name: "Refill Remote",
+          host: "remote.example",
+        });
+        const local = await insertAccountWithActor(tx, {
+          username: "refilllocal",
+          name: "Refill Local",
+          email: "refilllocal@example.com",
+        });
+        const queue = new TransactionalOutboxQueue(tx, "application.task", {
+          pollInterval: { milliseconds: 2 },
+          concurrency: 1,
+        });
+        const federation = await builder.build({
+          kv: new MemoryKvStore(),
+          queue: { task: queue },
+          manuallyStartQueue: true,
+        });
+        const data = createFedCtx(tx).data;
+        const context = federation.createContext(
+          new URL("http://localhost"),
+          data,
+        ) as unknown as InboxContext<ContextData>;
+        const localIri = context.getActorUri(local.account.id);
+        const followIri = new URL("#follow/refill", localIri);
+        await tx.insert(followingTable).values({
+          iri: followIri.href,
+          followeeId: remote.id,
+          followerId: local.actor.id,
+        });
+        const post = await insertRemotePost(tx, { actorId: remote.id });
+        const accept = new Accept({
+          actor: new URL(remote.iri),
+          object: new Follow({
+            id: acceptByIri ? followIri : new URL("#legacy-refill", localIri),
+            actor: localIri,
+            object: new URL(remote.iri),
+          }),
+        });
+        const jobs = () =>
+          tx.query.outboxEventTable.findMany({
+            where: { eventType: "application.task" },
+          });
+        assert.equal((await jobs()).length, 0);
+        await onAccepted(context, accept);
+        await onAccepted(context, accept);
+        const following = await tx.query.followingTable.findFirst({
+          where: { iri: followIri.href },
+        });
+        assert.ok(following?.accepted != null);
+        const [event, duplicate] = await jobs();
+        assert.equal(duplicate, undefined);
+        assert.equal(
+          (event?.payload as { taskName?: string } | null)?.taskName,
+          "feed.refill.v1",
+        );
+        const controller = new AbortController();
+        const running = federation.startQueue(data, {
+          queue: "task",
+          signal: controller.signal,
+        });
+        try {
+          await waitForTaskCondition(
+            async () => (await jobs())[0]?.status === "completed",
+          );
+          assert.ok(
+            await tx.query.timelineItemTable.findFirst({
+              where: { accountId: local.account.id, postId: post.id },
+            }),
+          );
+        } finally {
+          controller.abort();
+          await running;
+        }
+      });
+    });
+  }
 });

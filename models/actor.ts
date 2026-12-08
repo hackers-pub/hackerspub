@@ -137,6 +137,7 @@ export async function syncActorFromAccount(
     emails: AccountEmail[];
     links: AccountLink[];
   },
+  options: { bioHtml?: string } = {},
 ): Promise<
   Actor & {
     account: Account & {
@@ -172,9 +173,9 @@ export async function syncActorFromAccount(
     handleHost: instance.host,
     accountId: account.id,
     name: account.name,
-    bioHtml: (
-      await renderMarkup(fedCtx, account.bio, { docId: account.id, kv })
-    ).html,
+    bioHtml:
+      options.bioHtml ??
+      (await renderMarkup(fedCtx, account.bio, { docId: account.id, kv })).html,
     automaticallyApprovesFollowers: true,
     inboxUrl: fedCtx.getInboxUri(account.id).href,
     sharedInboxUrl: fedCtx.getInboxUri().href,

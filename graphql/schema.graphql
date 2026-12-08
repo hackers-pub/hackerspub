@@ -4605,6 +4605,14 @@ type Mutation {
     """
     input: RequestArticleTranslationInput!
   ): RequestArticleTranslationResult!
+
+  """
+  Queues a moderator-only refill for one home feed. The worker considers up to 100 recent accepted follows and adds up to 200 cached posts.
+  """
+  requestFeedRefill(
+    """The account to enqueue without waiting for the worker."""
+    input: RequestFeedRefillInput!
+  ): RequestFeedRefillResult!
   requestOrganizationConversion(
     """
     Mutation-specific parameters and an optional `clientMutationId` for response correlation.
@@ -8386,6 +8394,25 @@ type RequestArticleTranslationPayload {
 }
 
 union RequestArticleTranslationResult = InvalidInputError | LlmTranslationNotAllowedError | NotAuthenticatedError | RequestArticleTranslationPayload
+
+"""Selects the local account whose home feed should be filled."""
+input RequestFeedRefillInput {
+  """The global `Account` ID from the moderator's account list."""
+  accountId: ID!
+}
+
+"""
+Confirms that the worker has been asked to fill the feed asynchronously.
+"""
+type RequestFeedRefillPayload {
+  """The global `Account` ID whose refill was queued."""
+  accountId: ID!
+}
+
+"""
+Whether a moderator's account-level refill request was accepted for background processing.
+"""
+union RequestFeedRefillResult = InvalidInputError | NotAuthenticatedError | NotAuthorizedError | RequestFeedRefillPayload
 
 """
 Request irreversible conversion of the authenticated personal account into an organization account. The current username must be typed as confirmation, and a different personal account must be named as the accepting administrator. The account must not belong to any organization: leave every organization first, otherwise this fails with `OrganizationConversionError`.

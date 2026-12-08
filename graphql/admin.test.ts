@@ -1820,3 +1820,102 @@ test("InvitationDistribution fields all carry descriptions", () => {
     );
   }
 });
+
+test("requestFeedRefill authorizes and queues only the selected account", async () => {
+  await withRollback(async (tx) => {
+    const target = await insertAccountWithActor(tx, {
+      username: "refillgraphqlorg",
+      name: "Refill GraphQL Organization",
+      email: "refillgraphqlorg@example.com",
+      kind: "organization",
+    });
+    const member = await insertAccountWithActor(tx, {
+      username: "refillgraphqlmember",
+      name: "Refill GraphQL Member",
+      email: "refillgraphqlmember@example.com",
+    });
+    const moderator = await makeModerator(tx, "refillgraphqlmod");
+    const accountId = encodeGlobalID("Account", target.account.id);
+    const existing = new Set(
+      (
+        await tx.query.outboxEventTable.findMany({
+          columns: { id: true },
+          where: { eventType: "application.task" },
+        })
+      ).map(({ id }) => id),
+    );
+    const queuedSinceStart = async () =>
+      (
+        await tx.query.outboxEventTable.findMany({
+          where: { eventType: "application.task" },
+        })
+      ).filter(({ id }) => !existing.has(id));
+    const document = parse(`
+      mutation RequestRefill($input: RequestFeedRefillInput!) {
+        requestFeedRefill(input: $input) {
+          __typename
+          ... on RequestFeedRefillPayload { accountId }
+        }
+      }
+    `);
+    const submit = async (contextValue: UserContext, id = accountId) => {
+      const response = await execute({
+        schema,
+        document,
+        contextValue,
+        variableValues: { input: { accountId: id } },
+      });
+      assert.deepEqual(response.errors, undefined);
+      return response.data?.requestFeedRefill as {
+        __typename: string;
+        accountId?: string;
+      };
+    };
+    assert.equal(
+      (await submit(makeGuestContext(tx))).__typename,
+      "NotAuthenticatedError",
+    );
+    assert.equal(
+      (await submit(makeUserContext(tx, member.account))).__typename,
+      "NotAuthorizedError",
+    );
+    const moderatorContext = makeUserContext(tx, moderator.account);
+    const requests: { name: string; data: unknown }[] = [];
+    const enqueue = moderatorContext.fedCtx.enqueueTask.bind(
+      moderatorContext.fedCtx,
+    );
+    moderatorContext.fedCtx.enqueueTask = async (task, data, options) => {
+      await enqueue(task, data, options);
+      requests.push({ name: task.name, data });
+    };
+    assert.equal(
+      (
+        await submit(
+          moderatorContext,
+          encodeGlobalID("Account", generateUuidV7()),
+        )
+      ).__typename,
+      "InvalidInputError",
+    );
+    assert.equal((await queuedSinceStart()).length, 0);
+    for (let index = 0; index < 2; index++) {
+      const result = await submit(moderatorContext);
+      assert.equal(result.__typename, "RequestFeedRefillPayload");
+      assert.equal(result.accountId, accountId);
+    }
+    const queued = await queuedSinceStart();
+    assert.equal(queued.length, 2);
+    const expected = {
+      name: "feed.refill.v1",
+      data: { source: "moderator", accountId: target.account.id },
+    };
+    assert.deepEqual(requests, [expected, expected]);
+    assert.ok(
+      queued.every(
+        ({ orderingKey }) =>
+          orderingKey ===
+          `application.task:feed-refill:moderator:${target.account.id}`,
+      ),
+    );
+  });
+});

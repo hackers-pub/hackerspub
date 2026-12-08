@@ -17,6 +17,7 @@ import {
 } from "solid-js";
 import { createPaginationFragment } from "solid-relay";
 import { GrantInvitationsDialog } from "~/components/admin/GrantInvitationsDialog.tsx";
+import { RefillFeedButton } from "~/components/admin/RefillFeedButton.tsx";
 import { Avatar, AvatarImage } from "~/components/ui/avatar.tsx";
 import { Button } from "~/components/ui/button.tsx";
 import {
@@ -461,12 +462,18 @@ export function AdminAccountsTable(props: AdminAccountsTableProps) {
                         />
                       </TableCell>
                       <TableCell class="text-right">
-                        <GrantInvitationsDialog
-                          accountId={edge.node.id}
-                          username={edge.node.username}
-                          invitationsLeft={edge.node.invitationsLeft}
-                          onGranted={onGranted}
-                        />
+                        <div class="flex flex-wrap items-start justify-end gap-2">
+                          <GrantInvitationsDialog
+                            accountId={edge.node.id}
+                            username={edge.node.username}
+                            invitationsLeft={edge.node.invitationsLeft}
+                            onGranted={onGranted}
+                          />
+                          <RefillFeedButton
+                            accountId={edge.node.id}
+                            username={edge.node.username}
+                          />
+                        </div>
                       </TableCell>
                     </TableRow>
                   )}

@@ -1,13 +1,16 @@
 import assert from "node:assert";
 import test from "node:test";
 import { encodeGlobalID } from "@pothos/plugin-relay";
+import { sql } from "drizzle-orm";
 import { execute, parse } from "graphql";
+import type { AfterCommitTask } from "@hackerspub/models/context";
 import { getSession } from "@hackerspub/models/session";
 import { deletedAccountTable } from "@hackerspub/models/schema";
 import { createSignupToken, getSignupToken } from "@hackerspub/models/signup";
 import { generateUuidV7 } from "@hackerspub/models/uuid";
 import { schema } from "./mod.ts";
 import {
+  createFedCtx,
   createTestKv,
   insertAccountWithActor,
   makeGuestContext,
@@ -265,5 +268,81 @@ test("completeSignup creates an account, session, and inviter follows", async ()
     });
     assert.deepEqual(followings.length, 2);
     assert.ok(followings.every((following) => following.accepted != null));
+  });
+});
+
+test("completeSignup rolls back both follows and keeps the token if refill enqueue fails", async () => {
+  await withRollback(async (tx) => {
+    const { kv } = createTestKv();
+    const afterCommit: AfterCommitTask[] = [];
+    const fedCtx = createFedCtx(tx, { kv });
+    fedCtx.afterCommit = afterCommit;
+    const inviter = await insertAccountWithActor(tx, {
+      username: "retryinviter",
+      name: "Retry Inviter",
+      email: "retryinviter@example.com",
+    });
+    const signupToken = await createSignupToken(kv, "retry@example.com", {
+      inviterId: inviter.account.id,
+    });
+    await tx.execute(sql`
+      create function pg_temp.fail_second_refill() returns trigger
+      language plpgsql as $$
+      begin
+        if new.event_type = 'application.task'
+          and new.payload->>'taskName' = 'feed.refill.v1'
+          and exists (select 1 from outbox_event
+            where event_type = 'application.task'
+              and payload->>'taskName' = 'feed.refill.v1')
+        then
+          raise exception 'test: second refill enqueue failed';
+        end if;
+        return new;
+      end;
+      $$;
+    `);
+    await tx.execute(sql`
+      create trigger fail_second_refill before insert on outbox_event
+      for each row execute function pg_temp.fail_second_refill();
+    `);
+
+    const complete = () =>
+      execute({
+        schema,
+        document: completeSignupMutation,
+        variableValues: {
+          token: signupToken.token,
+          code: signupToken.code,
+          input: { username: "retryuser", name: "Retry User", bio: "" },
+        },
+        contextValue: makeGuestContext(tx, { kv, fedCtx }),
+        onError: "NO_PROPAGATE",
+      });
+    const failed = await complete();
+    assert.ok(failed.errors?.length);
+    assert.equal(
+      await tx.query.accountTable.findFirst({
+        where: { username: "retryuser" },
+      }),
+      undefined,
+    );
+    assert.deepEqual(await getSignupToken(kv, signupToken.token), signupToken);
+    const queued = () =>
+      tx.query.outboxEventTable.findMany({
+        where: { eventType: "application.task" },
+      });
+    assert.equal((await queued()).length, 0);
+    const followNotifications = () =>
+      tx.query.notificationTable.findMany({ where: { type: "follow" } });
+    assert.equal((await followNotifications()).length, 0);
+    assert.equal(afterCommit.length, 0);
+
+    await tx.execute(sql`drop trigger fail_second_refill on outbox_event`);
+    const retried = await complete();
+    assert.equal(retried.errors, undefined);
+    assert.equal((await queued()).length, 2);
+    assert.equal((await followNotifications()).length, 2);
+    assert.equal(afterCommit.length, 2);
+    assert.equal(await getSignupToken(kv, signupToken.token), undefined);
   });
 });
