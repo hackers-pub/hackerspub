@@ -735,8 +735,8 @@ msgid "Additional context (optional)"
 msgstr "Additional context (optional)"
 
 #: src/components/admin/RefillFeedButton.tsx:58
-msgid "Adds up to 200 posts from the 100 most recently followed accounts."
-msgstr "Adds up to 200 posts from the 100 most recently followed accounts."
+msgid "Adds up to 200 posts from the 100 most recently accepted follows."
+msgstr "Adds up to 200 posts from the 100 most recently accepted follows."
 
 #: src/components/AppSidebar.tsx:991
 msgid "Admin"

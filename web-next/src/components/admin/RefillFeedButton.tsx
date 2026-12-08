@@ -55,7 +55,7 @@ export function RefillFeedButton(props: RefillFeedButtonProps) {
   }
 
   const limit = () =>
-    t`Adds up to 200 posts from the 100 most recently followed accounts.`;
+    t`Adds up to 200 posts from the 100 most recently accepted follows.`;
   return (
     <div>
       <Button

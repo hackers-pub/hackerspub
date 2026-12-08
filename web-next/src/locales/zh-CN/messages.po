@@ -735,8 +735,8 @@ msgid "Additional context (optional)"
 msgstr "补充说明（可选）"
 
 #: src/components/admin/RefillFeedButton.tsx:58
-msgid "Adds up to 200 posts from the 100 most recently followed accounts."
-msgstr "从最近关注的 100 个账号中添加最多 200 条内容。"
+msgid "Adds up to 200 posts from the 100 most recently accepted follows."
+msgstr "从关注关系最近获批的 100 个账户中添加最多 200 条内容。"
 
 #: src/components/AppSidebar.tsx:991
 msgid "Admin"

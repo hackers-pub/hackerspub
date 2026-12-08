@@ -735,8 +735,8 @@ msgid "Additional context (optional)"
 msgstr "추가 설명 (선택)"
 
 #: src/components/admin/RefillFeedButton.tsx:58
-msgid "Adds up to 200 posts from the 100 most recently followed accounts."
-msgstr "최근에 팔로한 계정 100개의 콘텐츠를 최대 200개 추가합니다."
+msgid "Adds up to 200 posts from the 100 most recently accepted follows."
+msgstr "팔로가 가장 최근에 승인된 계정 100개의 콘텐츠를 최대 200개 추가합니다."
 
 #: src/components/AppSidebar.tsx:991
 msgid "Admin"

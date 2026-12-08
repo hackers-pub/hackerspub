@@ -735,8 +735,8 @@ msgid "Additional context (optional)"
 msgstr "補足説明（任意）"
 
 #: src/components/admin/RefillFeedButton.tsx:58
-msgid "Adds up to 200 posts from the 100 most recently followed accounts."
-msgstr "最近フォローした100アカウントのコンテンツを最大200件追加します。"
+msgid "Adds up to 200 posts from the 100 most recently accepted follows."
+msgstr "フォローが直近に承認された100アカウントのコンテンツを最大200件追加します。"
 
 #: src/components/AppSidebar.tsx:991
 msgid "Admin"
