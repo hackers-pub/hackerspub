@@ -12,7 +12,6 @@ import {
 } from "@hackerspub/models/context";
 import type { Database } from "@hackerspub/models/db";
 import { relations } from "@hackerspub/models/relations";
-import { getLogger as getDatabaseLogger } from "@logtape/drizzle-orm";
 import { getLogger } from "@logtape/logtape";
 import type { Transport } from "@upyo/core";
 import { LogTapeTransport } from "@upyo/logtape";
@@ -36,6 +35,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import postgresJs, { type Sql } from "postgres";
 import { createBoundedRedisKvStore } from "./bounded-redis-kv.ts";
 import type { KeyValueConfig, ServerConfig } from "./config.ts";
+import { getDatabaseLogger } from "./database-logger.ts";
 import { createEmailTransports } from "./email.ts";
 import { getSqlWorkStats, trackSqlWork } from "./sql-work.ts";
 import {
