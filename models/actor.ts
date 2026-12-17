@@ -374,10 +374,11 @@ export async function persistActor(
     where: { iri: actor.id.href },
     columns: { type: true },
   });
+  await releaseHandle(db, actor.id.href, values);
   // Guard against actor_username_instance_host_unique violations before the
-  // upsert.  A different actor row can already own the same (username,
-  // instance_host) pair when a server migrates an actor to a new IRI while
-  // keeping the same handle.  Catching after the fact would leave the
+  // upsert.  releaseHandle() has renamed the remote actors that held this
+  // (username, instance_host) pair under another IRI; whatever is left (a
+  // local actor) keeps it.  Catching after the fact would leave the
   // transaction aborted (PostgreSQL aborts the entire txn on a constraint
   // error), so we detect the conflict upfront and return the existing actor.
   const handleConflict = await db.query.actorTable.findFirst({
@@ -481,6 +482,55 @@ export async function persistActor(
   }
   throwIfRequestWorkAborted();
   return { ...result, account: null, successor: successorActor ?? null };
+}
+
+/**
+ * Takes a handle away from the other remote actors that still claim it, so
+ * that the actor persisted under `iri` can have it.
+ *
+ * `persistActor()` gets the handle from `getActorHandle()`, which trusts a
+ * handle only on the actor's own host or when the handle host's WebFinger
+ * lists the actor's IRI.  Another row with the same handle is therefore
+ * stale: the server changed the actor's IRI (a lost database, a switch of
+ * server software, or an account moved to another web domain while keeping
+ * its handle).  Left alone, lookups by the handle keep finding the stale row
+ * and deliver to its dead inbox, and a stale row on the same instance host
+ * makes the unique (username, instance_host) constraint refuse the new one.
+ *
+ * Like Mastodon's `ActivityPub::ProcessAccountService`, the stale rows are
+ * not merged into the new one, since their IRI may belong to another
+ * identity; they are renamed to a username that no server can give out
+ * (`!` and a space).  A stale actor that is still alive gets its own handle
+ * back the next time it is persisted.
+ */
+async function releaseHandle(
+  db: Database,
+  iri: string,
+  handle: Pick<NewActor, "username" | "instanceHost" | "handleHost">,
+): Promise<void> {
+  const stale = await db.query.actorTable.findMany({
+    columns: { id: true, iri: true },
+    where: {
+      username: handle.username,
+      iri: { ne: iri },
+      accountId: { isNull: true },
+      OR: [
+        { instanceHost: handle.instanceHost },
+        { handleHost: handle.handleHost },
+      ],
+    },
+  });
+  for (const { id, iri: staleIri } of stale) {
+    logger.info(
+      "Actor {iri} has the handle @{username}@{handleHost}, which {staleIri}" +
+        " held before; renaming the stale actor.",
+      { ...handle, iri, staleIri },
+    );
+    await db
+      .update(actorTable)
+      .set({ username: `! ${id}` })
+      .where(eq(actorTable.id, id));
+  }
 }
 
 /**
