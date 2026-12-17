@@ -1,0 +1,175 @@
+import assert from "node:assert";
+import test from "node:test";
+import * as vocab from "@fedify/vocab";
+import { execute, parse } from "graphql";
+import { schema } from "./mod.ts";
+import {
+  createFedCtx,
+  insertAccountWithActor,
+  insertRemoteActor,
+  makeGuestContext,
+  makeUserContext,
+  toPlainJson,
+  withMockFetch,
+  withRollback,
+} from "../test/postgres.ts";
+
+// Public IP addresses as hosts get past Fedify's public URL check without
+// DNS; the fetch mock answers for both.
+const HANDLE_HOST = "1.1.1.1";
+const WEB_HOST = "8.8.8.8";
+const OLD_IRI = `https://${HANDLE_HOST}/users/alice`;
+const NEW_IRI = `https://${WEB_HOST}/ap/users/1`;
+const HANDLE = `acct:alice@${HANDLE_HOST}`;
+
+const actorByHandleQuery = parse(`
+  query ActorByHandle($handle: String!) {
+    actorByHandle(handle: $handle) {
+      iri
+      handle
+    }
+  }
+`);
+
+const searchObjectQuery = parse(`
+  query SearchObject($query: String!) {
+    searchObject(query: $query) {
+      ... on SearchedObject {
+        url
+      }
+    }
+  }
+`);
+
+/**
+ * Sets up #468: only the old actor of `@alice@1.1.1.1` is in the database,
+ * while the handle's WebFinger now links to a new IRI on another host.
+ */
+async function setUp(tx: Parameters<Parameters<typeof withRollback>[0]>[0]) {
+  await insertRemoteActor(tx, {
+    username: "alice",
+    name: "Alice",
+    host: HANDLE_HOST,
+    iri: OLD_IRI,
+  });
+  const lookups: string[] = [];
+  const fedCtx = createFedCtx(tx, {
+    lookupObject(uri) {
+      lookups.push(uri.toString());
+      return Promise.resolve(
+        uri.toString() === NEW_IRI
+          ? new vocab.Person({
+              id: new URL(NEW_IRI),
+              preferredUsername: "alice",
+              name: "Alice",
+              inbox: new URL(`${NEW_IRI}/inbox`),
+            })
+          : null,
+      );
+    },
+  });
+  const document = {
+    subject: HANDLE,
+    aliases: [NEW_IRI],
+    links: [{ rel: "self", type: "application/activity+json", href: NEW_IRI }],
+  };
+  fedCtx.lookupWebFinger = (resource: string | URL) => {
+    lookups.push(resource.toString());
+    return Promise.resolve(resource.toString() === HANDLE ? document : null);
+  };
+  // Fedify's getActorHandle() fetches WebFinger on its own:
+  const fetch: typeof globalThis.fetch = (input) => {
+    const url = new URL(input instanceof Request ? input.url : input);
+    const resource = url.searchParams.get("resource");
+    if (
+      url.pathname === "/.well-known/webfinger" &&
+      (resource === NEW_IRI || resource === HANDLE)
+    ) {
+      return Promise.resolve(
+        Response.json(document, {
+          headers: { "Content-Type": "application/jrd+json" },
+        }),
+      );
+    }
+    return Promise.resolve(new Response(null, { status: 404 }));
+  };
+  const viewer = await insertAccountWithActor(tx, {
+    username: "handleviewer",
+    name: "Handle Viewer",
+    email: "handleviewer@example.com",
+  });
+  return { fedCtx, fetch, lookups, viewer };
+}
+
+test("actorByHandle finds the actor a cached handle has moved to", async () => {
+  await withRollback(async (tx) => {
+    const { fedCtx, fetch, viewer } = await setUp(tx);
+    const run = () =>
+      withMockFetch(
+        fetch,
+        async () =>
+          await execute({
+            schema,
+            document: actorByHandleQuery,
+            variableValues: { handle: `@alice@${HANDLE_HOST}` },
+            contextValue: makeUserContext(tx, viewer.account, { fedCtx }),
+            onError: "NO_PROPAGATE",
+          }),
+      );
+
+    const result = await run();
+
+    assert.equal(result.errors, undefined);
+    assert.deepEqual(toPlainJson(result.data), {
+      actorByHandle: { iri: NEW_IRI, handle: `@alice@${HANDLE_HOST}` },
+    });
+    // The database now gives the handle to the new actor:
+    const again = await run();
+    assert.deepEqual(toPlainJson(again.data), toPlainJson(result.data));
+  });
+});
+
+test("actorByHandle does not re-check a cached handle for guests", async () => {
+  await withRollback(async (tx) => {
+    const { fedCtx, lookups } = await setUp(tx);
+    const result = await execute({
+      schema,
+      document: actorByHandleQuery,
+      variableValues: { handle: `@alice@${HANDLE_HOST}` },
+      contextValue: makeGuestContext(tx, { fedCtx }),
+      onError: "NO_PROPAGATE",
+    });
+
+    assert.equal(result.errors, undefined);
+    assert.deepEqual(toPlainJson(result.data), {
+      actorByHandle: { iri: OLD_IRI, handle: `@alice@${HANDLE_HOST}` },
+    });
+    assert.deepEqual(lookups, []);
+  });
+});
+
+test("searchObject finds the actor a cached handle has moved to", async () => {
+  await withRollback(async (tx) => {
+    const { fedCtx, fetch, viewer } = await setUp(tx);
+    const result = await withMockFetch(
+      fetch,
+      async () =>
+        await execute({
+          schema,
+          document: searchObjectQuery,
+          variableValues: { query: `@alice@${HANDLE_HOST}` },
+          contextValue: makeUserContext(tx, viewer.account, { fedCtx }),
+          onError: "NO_PROPAGATE",
+        }),
+    );
+
+    assert.equal(result.errors, undefined);
+    assert.deepEqual(toPlainJson(result.data), {
+      searchObject: { url: `/@alice@${HANDLE_HOST}` },
+    });
+    const holder = await tx.query.actorTable.findFirst({
+      where: { username: "alice", handleHost: HANDLE_HOST },
+    });
+    assert.equal(holder?.iri, NEW_IRI);
+  });
+});

@@ -6,6 +6,7 @@ import {
   getAvatarUrl,
   persistActor,
   recommendActors,
+  refreshActorHandle,
 } from "@hackerspub/models/actor";
 import {
   block,
@@ -1234,9 +1235,12 @@ builder.queryFields((t) => ({
       "Look up an actor by their fediverse handle (e.g., " +
       "`@alice@mastodon.social` or `alice@hackers.pub`). For `user@host` " +
       "handles not already in the local cache, triggers an outbound " +
-      "WebFinger + ActivityPub fetch and persists the result; this only " +
-      "happens for authenticated requests, since unauthenticated callers " +
-      "are not allowed to spawn outbound federation lookups.",
+      "WebFinger + ActivityPub fetch and persists the result. For a " +
+      "cached remote actor, re-checks the handle's WebFinger (at most " +
+      "hourly per actor) and returns the actor it now links to, so an " +
+      "account that moved to a new IRI while keeping its handle is found. " +
+      "Both only happen for authenticated requests, since unauthenticated " +
+      "callers are not allowed to spawn outbound federation lookups.",
     args: {
       handle: t.arg.string({ required: true }),
       allowLocalHandle: t.arg.boolean({
@@ -1266,7 +1270,16 @@ builder.queryFields((t) => ({
           }),
         )) as ActorRow | undefined;
       }
-      if (actor) return actor;
+      if (actor != null) {
+        const account = ctx.account;
+        if (account == null || split.length !== 2) return actor;
+        const holder = await refreshActorHandle(ctx.fedCtx, actor.id, {
+          contextLoader: ctx.fedCtx.contextLoader,
+          getDocumentLoader: () =>
+            ctx.fedCtx.getDocumentLoader({ identifier: account.id }),
+        });
+        return holder ?? actor;
+      }
       // Only `user@host` (with non-empty parts) is a resolvable handle.
       // URLs should go through `actorByUrl`; bare usernames or malformed
       // handles can't be resolved via WebFinger and would otherwise crash

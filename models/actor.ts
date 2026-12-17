@@ -374,7 +374,13 @@ export async function persistActor(
     where: { iri: actor.id.href },
     columns: { type: true },
   });
-  await releaseHandle(db, actor.id.href, values);
+  const id = persisted?.id ?? generateUuidV7();
+  if (!(await releaseHandle(ctx, actor.id.href, values))) {
+    // Another actor holds the handle, and the handle's WebFinger does not
+    // say that this one has taken it over; keep this actor, but without the
+    // handle, so that lookups by the handle keep finding its holder.
+    values.username = `! ${id}`;
+  }
   // Guard against actor_username_instance_host_unique violations before the
   // upsert.  releaseHandle() has renamed the remote actors that held this
   // (username, instance_host) pair under another IRI; whatever is left (a
@@ -398,7 +404,7 @@ export async function persistActor(
   }
   const rows = await db
     .insert(actorTable)
-    .values({ ...values, id: generateUuidV7() })
+    .values({ ...values, id })
     .onConflictDoUpdate({
       target: actorTable.iri,
       set: values,
@@ -488,49 +494,204 @@ export async function persistActor(
  * Takes a handle away from the other remote actors that still claim it, so
  * that the actor persisted under `iri` can have it.
  *
- * `persistActor()` gets the handle from `getActorHandle()`, which trusts a
- * handle only on the actor's own host or when the handle host's WebFinger
- * lists the actor's IRI.  Another row with the same handle is therefore
- * stale: the server changed the actor's IRI (a lost database, a switch of
- * server software, or an account moved to another web domain while keeping
- * its handle).  Left alone, lookups by the handle keep finding the stale row
- * and deliver to its dead inbox, and a stale row on the same instance host
- * makes the unique (username, instance_host) constraint refuse the new one.
+ * Another row with the same handle is stale when the server changed the
+ * actor's IRI (a lost database, a switch of server software, or an account
+ * moved to another web domain while keeping its handle).  Left alone,
+ * lookups by the handle keep finding the stale row and deliver to its dead
+ * inbox, and a stale row on the same instance host makes the unique
+ * (username, instance_host) constraint refuse the new one.
+ *
+ * `getActorHandle()` falls back to the actor's `preferredUsername` and IRI
+ * host when its IRI has no WebFinger, so the old actor of a moved account
+ * still gets the handle when it is persisted again.  Therefore the handle
+ * is taken from its holders only when the handle's WebFinger has a `self`
+ * link to `iri`.
  *
  * Like Mastodon's `ActivityPub::ProcessAccountService`, the stale rows are
  * not merged into the new one, since their IRI may belong to another
  * identity; they are renamed to a username that no server can give out
  * (`!` and a space).  A stale actor that is still alive gets its own handle
- * back the next time it is persisted.
+ * back the next time it is persisted and the handle's WebFinger links to it.
+ *
+ * @returns `false` if other remote actors hold the handle and the handle's
+ *          WebFinger does not link to `iri`, so the actor under `iri` must
+ *          not take the handle.  `true` otherwise.
  */
 async function releaseHandle(
-  db: Database,
+  ctx: ApplicationContext,
   iri: string,
   handle: Pick<NewActor, "username" | "instanceHost" | "handleHost">,
-): Promise<void> {
-  const stale = await db.query.actorTable.findMany({
-    columns: { id: true, iri: true },
-    where: {
-      username: handle.username,
-      iri: { ne: iri },
-      accountId: { isNull: true },
-      OR: [
-        { instanceHost: handle.instanceHost },
-        { handleHost: handle.handleHost },
-      ],
-    },
-  });
+): Promise<boolean> {
+  const { db } = ctx;
+  const claimsHandle = and(
+    eq(actorTable.username, handle.username),
+    ne(actorTable.iri, iri),
+    isNull(actorTable.accountId),
+    or(
+      eq(actorTable.instanceHost, handle.instanceHost),
+      eq(actorTable.handleHost, handle.handleHost),
+    ),
+  );
+  const stale = await db
+    .select({ id: actorTable.id, iri: actorTable.iri })
+    .from(actorTable)
+    .where(claimsHandle);
+  if (stale.length < 1) return true;
+  const resource = `acct:${handle.username}@${handle.handleHost}`;
+  const holders = await lookupHandleSelfLinks(ctx, resource);
+  if (!holders.includes(iri)) {
+    logger.info(
+      "Actor {iri} claims the handle @{username}@{handleHost}, but its" +
+        " WebFinger does not link to the actor; leaving the handle to" +
+        " {staleIris}.",
+      () => ({ ...handle, iri, staleIris: stale.map((a) => a.iri) }),
+    );
+    return false;
+  }
   for (const { id, iri: staleIri } of stale) {
     logger.info(
       "Actor {iri} has the handle @{username}@{handleHost}, which {staleIri}" +
         " held before; renaming the stale actor.",
       { ...handle, iri, staleIri },
     );
+    // A concurrent persistence may have given the row another handle since
+    // it was selected; leave it alone then.
     await db
       .update(actorTable)
       .set({ username: `! ${id}` })
-      .where(eq(actorTable.id, id));
+      .where(and(eq(actorTable.id, id), claimsHandle));
   }
+  return true;
+}
+
+/**
+ * Looks up the ActivityPub actor IRIs that a handle's WebFinger links to
+ * with `self` links.  Returns an empty array when the lookup fails.
+ */
+async function lookupHandleSelfLinks(
+  ctx: ApplicationContext,
+  resource: string,
+): Promise<string[]> {
+  const requestSignal = getRequestWorkSignal();
+  const timeout = AbortSignal.timeout(REMOTE_FETCH_TIMEOUT_MS);
+  let jrd: Awaited<ReturnType<ApplicationContext["lookupWebFinger"]>>;
+  try {
+    jrd = await ctx.lookupWebFinger(resource, {
+      signal:
+        requestSignal == null
+          ? timeout
+          : AbortSignal.any([requestSignal, timeout]),
+    });
+  } catch (error) {
+    throwIfRequestWorkAborted();
+    logger.warn("Failed to look up WebFinger for {resource}: {error}", {
+      resource,
+      error,
+    });
+    return [];
+  }
+  throwIfRequestWorkAborted();
+  const iris: string[] = [];
+  for (const link of jrd?.links ?? []) {
+    if (link.rel !== "self" || link.href == null) continue;
+    if (
+      link.type != null &&
+      !link.type.startsWith("application/activity+json") &&
+      !link.type.startsWith("application/ld+json")
+    ) {
+      continue;
+    }
+    if (!URL.canParse(link.href)) continue;
+    iris.push(new URL(link.href).href);
+  }
+  return iris;
+}
+
+/**
+ * How often {@link refreshActorHandle} checks a cached actor's handle.
+ */
+export const HANDLE_RECHECK_INTERVAL_MS = 60 * 60 * 1000;
+
+/**
+ * Checks whether a remote actor that a handle lookup found in the database
+ * still holds the handle, and if the handle's WebFinger now links to
+ * another actor, fetches and persists that one, which takes the handle
+ * over (see `persistActor()`).
+ *
+ * This lets a lookup by handle notice that an account moved to a new IRI
+ * while keeping its handle, which no activity from the old actor announces.
+ * Since it makes an outbound WebFinger request, call it only for
+ * authenticated requests; it checks each actor at most once per
+ * {@link HANDLE_RECHECK_INTERVAL_MS}.
+ *
+ * @param ctx The application context.
+ * @param actorId The ID of the actor found in the database by its handle.
+ * @param options The loaders to fetch the new actor with.  The document
+ *                loader is only obtained when there is a new actor to fetch.
+ * @returns The actor that holds the handle now, or `null` if the given
+ *          actor still does (or it could not be told otherwise).
+ */
+export async function refreshActorHandle(
+  ctx: ApplicationContext,
+  actorId: Uuid,
+  options: {
+    contextLoader?: DocumentLoader;
+    getDocumentLoader?: () => DocumentLoader | Promise<DocumentLoader>;
+  } = {},
+): Promise<
+  | (Actor & {
+      instance: Instance;
+      account: Account | null;
+      successor: Actor | null;
+    })
+  | null
+> {
+  const key = `actor-handle-check/${actorId}`;
+  if ((await ctx.kv.get(key)) != null) return null;
+  const cached = await ctx.db.query.actorTable.findFirst({
+    columns: { iri: true, username: true, handleHost: true, accountId: true },
+    where: { id: actorId },
+  });
+  if (
+    cached == null ||
+    cached.accountId != null ||
+    cached.username.startsWith("!")
+  ) {
+    return null;
+  }
+  await ctx.kv.set(key, true, HANDLE_RECHECK_INTERVAL_MS);
+  const holders = await lookupHandleSelfLinks(
+    ctx,
+    `acct:${cached.username}@${cached.handleHost}`,
+  );
+  if (holders.length < 1 || holders.includes(cached.iri)) return null;
+  const loaders = {
+    contextLoader: options.contextLoader,
+    documentLoader: await options.getDocumentLoader?.(),
+  };
+  let object: vocab.Object | null;
+  try {
+    object = await ctx.lookupObject(holders[0], loaders);
+  } catch (error) {
+    logger.warn("Failed to fetch the actor {iri}: {error}", {
+      iri: holders[0],
+      error,
+    });
+    return null;
+  }
+  if (!isActor(object) || object.id?.href !== holders[0]) return null;
+  const persisted = await persistActor(ctx, object, {
+    ...loaders,
+    outbox: false,
+  });
+  if (
+    persisted == null ||
+    persisted.username !== cached.username ||
+    persisted.handleHost !== cached.handleHost
+  ) {
+    return null;
+  }
+  return persisted;
 }
 
 /**

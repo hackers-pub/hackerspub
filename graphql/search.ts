@@ -1,5 +1,5 @@
 import { isActor } from "@fedify/vocab";
-import { persistActor } from "@hackerspub/models/actor";
+import { persistActor, refreshActorHandle } from "@hackerspub/models/actor";
 import type { RelationsFilter } from "@hackerspub/models/db";
 import {
   getCensoredPostExclusionFilter,
@@ -205,7 +205,7 @@ async function searchAsHandle(ctx: UserContext, query: string) {
     },
   });
 
-  if (actor != null) {
+  if (actor != null && (ctx.account == null || actor.accountId != null)) {
     const redirectUrl =
       actor.accountId == null ? `/${actor.handle}` : `/@${actor.username}`;
     return { url: redirectUrl };
@@ -220,6 +220,15 @@ async function searchAsHandle(ctx: UserContext, query: string) {
   const documentLoader = await ctx.fedCtx.getDocumentLoader({
     identifier: ctx.account.id,
   });
+
+  if (actor != null) {
+    // The handle may have moved to another actor since it was cached:
+    const holder = await refreshActorHandle(ctx.fedCtx, actor.id, {
+      contextLoader: ctx.fedCtx.contextLoader,
+      getDocumentLoader: () => Promise.resolve(documentLoader),
+    });
+    return { url: `/${(holder ?? actor).handle}` };
+  }
 
   let object;
   try {

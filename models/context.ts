@@ -115,7 +115,10 @@ export interface ApplicationContext<D extends Database = Database> {
     value: string | URL,
     options?: object,
   ): Promise<vocab.Object | null>;
-  lookupWebFinger(resource: string | URL): Promise<{
+  lookupWebFinger(
+    resource: string | URL,
+    options?: { signal?: AbortSignal },
+  ): Promise<{
     links?: readonly {
       rel: string;
       type?: string;
