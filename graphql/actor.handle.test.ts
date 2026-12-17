@@ -7,6 +7,7 @@ import {
   createFedCtx,
   insertAccountWithActor,
   insertRemoteActor,
+  insertRemotePost,
   makeGuestContext,
   makeUserContext,
   toPlainJson,
@@ -27,6 +28,15 @@ const actorByHandleQuery = parse(`
     actorByHandle(handle: $handle) {
       iri
       handle
+    }
+  }
+`);
+
+const actorByHandleWithPostsQuery = parse(`
+  query ActorByHandleWithPosts($handle: String!) {
+    actorByHandle(handle: $handle) {
+      iri
+      latestPostUpdated
     }
   }
 `);
@@ -126,6 +136,39 @@ test("actorByHandle finds the actor a cached handle has moved to", async () => {
     // The database now gives the handle to the new actor:
     const again = await run();
     assert.deepEqual(toPlainJson(again.data), toPlainJson(result.data));
+  });
+});
+
+test("actorByHandle loads the requested relations of the actor a handle moved to", async () => {
+  await withRollback(async (tx) => {
+    const { fedCtx, fetch, viewer } = await setUp(tx);
+    // The new actor is already stored without the handle (e.g., its claim
+    // was not confirmed before), along with a post:
+    const current = await insertRemoteActor(tx, {
+      username: "unconfirmed",
+      name: "Alice",
+      host: WEB_HOST,
+      iri: NEW_IRI,
+    });
+    const updated = new Date("2026-05-01T00:00:00.000Z");
+    await insertRemotePost(tx, { actorId: current.id, updated });
+
+    const result = await withMockFetch(
+      fetch,
+      async () =>
+        await execute({
+          schema,
+          document: actorByHandleWithPostsQuery,
+          variableValues: { handle: `@alice@${HANDLE_HOST}` },
+          contextValue: makeUserContext(tx, viewer.account, { fedCtx }),
+          onError: "NO_PROPAGATE",
+        }),
+    );
+
+    assert.equal(result.errors, undefined);
+    assert.deepEqual(toPlainJson(result.data), {
+      actorByHandle: { iri: NEW_IRI, latestPostUpdated: updated.toISOString() },
+    });
   });
 });
 

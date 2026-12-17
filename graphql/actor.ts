@@ -1278,7 +1278,14 @@ builder.queryFields((t) => ({
           getDocumentLoader: () =>
             ctx.fedCtx.getDocumentLoader({ identifier: account.id }),
         });
-        return holder ?? actor;
+        if (holder == null) return actor;
+        // Re-fetch through Pothos's drizzle query so selection-driven
+        // relations on Actor are loaded.
+        return (
+          (await ctx.db.query.actorTable.findFirst(
+            query({ where: { id: holder.id } }),
+          )) ?? actor
+        );
       }
       // Only `user@host` (with non-empty parts) is a resolvable handle.
       // URLs should go through `actorByUrl`; bare usernames or malformed
