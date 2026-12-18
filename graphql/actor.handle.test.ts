@@ -56,7 +56,10 @@ const searchObjectQuery = parse(`
  * Sets up #468: only the old actor of `@alice@1.1.1.1` is in the database,
  * while the handle's WebFinger now links to a new IRI on another host.
  */
-async function setUp(tx: Parameters<Parameters<typeof withRollback>[0]>[0]) {
+async function setUp(
+  tx: Parameters<Parameters<typeof withRollback>[0]>[0],
+  confirmsHandoff = true,
+) {
   await insertRemoteActor(tx, {
     username: "alice",
     name: "Alice",
@@ -74,6 +77,7 @@ async function setUp(tx: Parameters<Parameters<typeof withRollback>[0]>[0]) {
               preferredUsername: "alice",
               name: "Alice",
               inbox: new URL(`${NEW_IRI}/inbox`),
+              aliases: confirmsHandoff ? [new URL(OLD_IRI)] : [],
             })
           : null,
       );
@@ -221,6 +225,39 @@ test("actorByHandle does not re-check a cached handle for guests", async () => {
       actorByHandle: { iri: OLD_IRI, handle: `@alice@${HANDLE_HOST}` },
     });
     assert.deepEqual(lookups, []);
+  });
+});
+
+test("actorByHandle keeps the cached holder if a different domain cannot confirm the handoff", async () => {
+  await withRollback(async (tx) => {
+    const { fedCtx, fetch, viewer } = await setUp(tx, false);
+    const replacement = await insertRemoteActor(tx, {
+      username: "alice",
+      name: "Alice",
+      host: WEB_HOST,
+      iri: NEW_IRI,
+    });
+    const result = await withMockFetch(
+      fetch,
+      async () =>
+        await execute({
+          schema,
+          document: actorByHandleQuery,
+          variableValues: { handle: `@alice@${HANDLE_HOST}` },
+          contextValue: makeUserContext(tx, viewer.account, { fedCtx }),
+          onError: "NO_PROPAGATE",
+        }),
+    );
+
+    assert.equal(result.errors, undefined);
+    assert.deepEqual(toPlainJson(result.data), {
+      actorByHandle: { iri: OLD_IRI, handle: `@alice@${HANDLE_HOST}` },
+    });
+    assert.equal(
+      (await tx.query.actorTable.findFirst({ where: { id: replacement.id } }))
+        ?.handle,
+      replacement.handle,
+    );
   });
 });
 

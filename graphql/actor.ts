@@ -1236,9 +1236,9 @@ builder.queryFields((t) => ({
       "`@alice@mastodon.social` or `alice@hackers.pub`). For `user@host` " +
       "handles not already in the local cache, triggers an outbound " +
       "WebFinger + ActivityPub fetch and persists the result. For a " +
-      "cached remote actor, re-checks the handle's WebFinger (at most " +
-      "hourly per actor) and returns the actor it now links to, so an " +
-      "account that moved to a new IRI while keeping its handle is found. " +
+      "cached remote actor, re-checks the handle's WebFinger, caching that " +
+      "check for one hour per actor. If the new actor confirms the handoff, " +
+      "returns it so accounts can keep their handle after an IRI change. " +
       "Both only happen for authenticated requests, since unauthenticated " +
       "callers are not allowed to spawn outbound federation lookups.",
     args: {

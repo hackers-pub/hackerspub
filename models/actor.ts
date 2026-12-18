@@ -829,8 +829,26 @@ export async function refreshActorHandle(
     return null;
   }
   if (!isActor(object) || object.id?.href !== holders[0]) return null;
-  // The handle lookup already established the binding to this IRI. Reverse
-  // discovery from the new IRI might only find its instance-local name.
+  const handle = `${cached.username}@${cached.handleHost}`;
+  const reverse = await getActorHandle(object.id, {
+    trimLeadingAt: true,
+  }).catch(() => undefined);
+  if (reverse != null) {
+    if (reverse !== handle) return null;
+  } else {
+    const host = URL.parse(`https://${cached.handleHost}`)?.hostname;
+    const sameDomain =
+      host != null &&
+      (object.id.hostname === host || object.id.hostname.endsWith(`.${host}`));
+    // Without reverse discovery, the receiving actor must agree on its
+    // username. On an unrelated domain it must also name the previous IRI.
+    if (
+      object.preferredUsername?.toString() !== cached.username ||
+      (!sameDomain &&
+        !object.aliasIds.some((alias) => alias.href === cached.iri))
+    )
+      return null;
+  }
   const persisted = await persistActorWithHandle(
     ctx,
     object,
