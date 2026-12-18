@@ -562,9 +562,8 @@ async function persistActorWithHandle(
  * (`!` and a space).  A stale actor that is still alive gets its own handle
  * back the next time it is persisted and the handle's WebFinger links to it.
  *
- * @returns `false` if other remote actors hold the handle and the handle's
- *          WebFinger does not link to `iri`, so the actor under `iri` must
- *          not take the handle.  `true` otherwise.
+ * @returns `false` if the incoming actor cannot hold the handle without
+ *          displacing an actor whose claim is still valid or unverified.
  */
 async function releaseHandle(
   ctx: ApplicationContext,
@@ -582,10 +581,19 @@ async function releaseHandle(
     ),
   );
   const stale = await db
-    .select({ id: actorTable.id, iri: actorTable.iri })
+    .select({
+      id: actorTable.id,
+      iri: actorTable.iri,
+      handleHost: actorTable.handleHost,
+    })
     .from(actorTable)
     .where(claimsHandle);
   if (stale.length < 1) return true;
+  // The (username, instanceHost) constraint can collide even when the two
+  // canonical handles are different. The incoming domain has no authority
+  // over the existing handle, so preserve it and store the new actor without
+  // the conflicting username.
+  if (stale.some((actor) => actor.handleHost !== handle.handleHost)) return false;
   const resource = `acct:${handle.username}@${handle.handleHost}`;
   const holders = await lookupHandleSelfLinks(ctx, resource);
   if (!holders.includes(iri)) {

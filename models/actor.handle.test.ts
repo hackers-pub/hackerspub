@@ -273,3 +273,43 @@ test("persistActor() keeps a new actor off a handle the handle's WebFinger does 
     assert.equal(kept?.username, "alice");
   });
 });
+
+test("persistActor() preserves a distinct canonical handle on the same instance", async () => {
+  await withRollback(async (tx) => {
+    const fedCtx = createFedCtx(tx);
+    const existing = await insertRemoteActor(tx, {
+      username: "alice",
+      name: "Existing Alice",
+      host: WEB_HOST,
+      handleHost: HANDLE_HOST,
+      iri: `https://${WEB_HOST}/users/existing`,
+    });
+    const iri = `https://${WEB_HOST}/users/incoming`;
+    const incoming = `acct:alice@${WEB_HOST}`;
+    const canonical = `acct:alice@${HANDLE_HOST}`;
+    const resources = {
+      [`${WEB_HOST} ${incoming}`]: jrd(incoming, iri),
+      [`${HANDLE_HOST} ${canonical}`]: jrd(canonical, existing.iri),
+    };
+    serveWebFinger(fedCtx, resources);
+
+    const persisted = await withMockFetch(webFinger(resources), () =>
+      persistActor(
+        fedCtx,
+        new vocab.Person({
+          id: new URL(iri),
+          preferredUsername: "alice",
+          inbox: new URL(`${iri}/inbox`),
+        }),
+        { outbox: false, featured: false },
+      ),
+    );
+
+    assert.equal(persisted?.iri, iri);
+    assert.equal(persisted?.username, `! ${persisted?.id}`);
+    const kept = await tx.query.actorTable.findFirst({
+      where: { id: existing.id },
+    });
+    assert.equal(kept?.handle, existing.handle);
+  });
+});
