@@ -448,7 +448,7 @@ async function persistActorWithHandle(
     where: { iri: actor.id.href },
     columns: { type: true },
   });
-  const handleOwners = await lookupHandleOwners(ctx, values);
+  const { candidates, owners } = await lookupHandleOwners(ctx, values);
   const saved = await runActorHandleWrite(db, async (tx) => {
     // Competing writes may share either the canonical handle or the unique
     // (username, instanceHost) pair. Write both lock rows in a stable order.
@@ -483,10 +483,11 @@ async function persistActorWithHandle(
       return { conflict };
     }
     const id = persisted?.id ?? generateUuidV7();
-    const released = await releaseHandle(tx, values, handleOwners);
+    const released = await releaseHandle(tx, values, candidates, owners);
     throwIfRequestWorkAborted();
-    const owners = handleOwners.get(values.handleHost) ?? [];
-    const keepExisting = owners.length === 0 || owners.includes(values.iri);
+    const canonicalOwners = owners.get(values.handleHost) ?? [];
+    const keepExisting =
+      canonicalOwners.length === 0 || canonicalOwners.includes(values.iri);
     const [actor] = await tx
       .insert(actorTable)
       .values({
@@ -611,19 +612,20 @@ function handleClaimants(handle: ActorHandleClaim) {
 async function lookupHandleOwners(
   ctx: ApplicationContext,
   handle: ActorHandleClaim,
-): Promise<ReadonlyMap<string, string[]>> {
-  const candidates = await ctx.db
-    .selectDistinct({ host: actorTable.handleHost })
+): Promise<{
+  candidates: ReadonlyMap<Uuid, string>;
+  owners: ReadonlyMap<string, string[]>;
+}> {
+  const rows = await ctx.db
+    .select({ id: actorTable.id, host: actorTable.handleHost })
     .from(actorTable)
     .where(handleClaimants(handle));
-  if (candidates.length === 0) return new Map();
+  const candidates = new Map(rows.map(({ id, host }) => [id, host]));
+  if (candidates.size === 0) return { candidates, owners: new Map() };
   // Check both the incoming handle and any distinct handle implicated by
   // the instance username constraint. No ownership lock is needed for I/O.
-  const hosts = new Set([
-    handle.handleHost,
-    ...candidates.map(({ host }) => host),
-  ]);
-  return new Map(
+  const hosts = new Set([handle.handleHost, ...candidates.values()]);
+  const owners = new Map(
     await Promise.all(
       [...hosts].map(
         async (host) =>
@@ -634,6 +636,7 @@ async function lookupHandleOwners(
       ),
     ),
   );
+  return { candidates, owners };
 }
 
 /**
@@ -665,6 +668,7 @@ async function lookupHandleOwners(
 async function releaseHandle(
   db: Transaction,
   handle: ActorHandleClaim,
+  candidates: ReadonlyMap<Uuid, string>,
   owners: ReadonlyMap<string, string[]>,
 ): Promise<boolean> {
   const { iri } = handle;
@@ -678,14 +682,17 @@ async function releaseHandle(
     .from(actorTable)
     .where(claimsHandle);
   if (stale.length < 1) return true;
-  // The candidates may have changed since the unlocked lookup. Recheck them
-  // and preserve any claim whose domain still names it or was not verified.
+  // A WebFinger result may predate a concurrent handoff. Only release
+  // claims that were present when we checked their domains.
   if (
     !owners.get(handle.handleHost)?.includes(iri) ||
     stale.some((actor) => {
       const holders = owners.get(actor.handleHost);
       return (
-        holders == null || holders.length === 0 || holders.includes(actor.iri)
+        candidates.get(actor.id) !== actor.handleHost ||
+        holders == null ||
+        holders.length === 0 ||
+        holders.includes(actor.iri)
       );
     })
   ) {
@@ -697,7 +704,7 @@ async function releaseHandle(
     );
     return false;
   }
-  for (const { id, iri: staleIri } of stale) {
+  for (const { id, iri: staleIri, handleHost } of stale) {
     logger.info(
       "Actor {iri} has the handle @{username}@{handleHost}, which {staleIri}" +
         " held before; renaming the stale actor.",
@@ -708,7 +715,13 @@ async function releaseHandle(
     await db
       .update(actorTable)
       .set({ username: `! ${id}` })
-      .where(and(eq(actorTable.id, id), claimsHandle));
+      .where(
+        and(
+          eq(actorTable.id, id),
+          eq(actorTable.handleHost, handleHost),
+          claimsHandle,
+        ),
+      );
   }
   return true;
 }

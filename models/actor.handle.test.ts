@@ -646,3 +646,70 @@ test("persistActor() serializes handle claims within the same transaction", asyn
     assert.equal(holders.length, 1);
   });
 });
+
+test("persistActor() preserves a holder installed during an earlier WebFinger lookup", async () => {
+  await withExclusiveTestDatabase(async () => {
+    const username = "handoff-race";
+    const handle = `acct:${username}@${HANDLE_HOST}`;
+    const oldIri = `https://${HANDLE_HOST}/old/${username}`;
+    const firstIri = `https://${HANDLE_HOST}/first/${username}`;
+    const newerIri = `https://${HANDLE_HOST}/newer/${username}`;
+    const lookupStarted = Promise.withResolvers<void>();
+    const finishLookup = Promise.withResolvers<void>();
+    const earlier = createFedCtx(db);
+    earlier.lookupWebFinger = async (resource) => {
+      assert.equal(resource.toString(), handle);
+      lookupStarted.resolve();
+      await finishLookup.promise;
+      return jrd(handle, firstIri);
+    };
+    const later = createFedCtx(db);
+    serveWebFinger(later, {
+      [`${HANDLE_HOST} ${handle}`]: jrd(handle, newerIri),
+    });
+    const persist = (ctx: typeof earlier, iri: string) =>
+      persistActor(
+        ctx,
+        new vocab.Person({
+          id: new URL(iri),
+          preferredUsername: username,
+          inbox: new URL(`${iri}/inbox`),
+        }),
+        { outbox: false, featured: false },
+      );
+    try {
+      await db.transaction((tx) =>
+        insertRemoteActor(tx, {
+          username,
+          name: "Alice",
+          host: HANDLE_HOST,
+          iri: oldIri,
+        }),
+      );
+      await withMockFetch(webFinger({}), async () => {
+        const pending = persist(earlier, firstIri);
+        try {
+          await Promise.race([lookupStarted.promise, pending]);
+          assert.equal(
+            (await persist(later, newerIri))?.handle,
+            `@${username}@${HANDLE_HOST}`,
+          );
+        } finally {
+          finishLookup.resolve();
+          await pending;
+        }
+      });
+      const holder = await db.query.actorTable.findFirst({
+        where: { username, handleHost: HANDLE_HOST },
+      });
+      assert.equal(holder?.iri, newerIri);
+    } finally {
+      await db
+        .delete(actorTable)
+        .where(inArray(actorTable.iri, [oldIri, firstIri, newerIri]));
+      await db
+        .delete(actorHandleWriteLockTable)
+        .where(eq(actorHandleWriteLockTable.key, `${username}@${HANDLE_HOST}`));
+    }
+  });
+});
