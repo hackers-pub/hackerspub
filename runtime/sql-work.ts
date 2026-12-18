@@ -142,6 +142,8 @@ export function trackSqlWork<T extends Sql>(
     if (existing != null) return existing as T;
     // Parent queries must stay outside child savepoints. Each child gets
     // its own client and queue, so it can execute SQL and nest savepoints.
+    // Savepoint callbacks must use that child client for SQL. Awaiting a
+    // query on an ancestor client would wait for the callback to finish.
     let savepoints: Promise<void> | undefined;
     const afterSavepoints =
       typeof Reflect.get(client, "savepoint") === "function"
