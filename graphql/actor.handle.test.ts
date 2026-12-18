@@ -249,3 +249,33 @@ test("searchObject finds the actor a cached handle has moved to", async () => {
     assert.equal(holder?.iri, NEW_IRI);
   });
 });
+
+test("searchObject keeps the cached profile when WebFinger still points to it", async () => {
+  await withRollback(async (tx) => {
+    const { fedCtx, lookups, viewer } = await setUp(tx);
+    fedCtx.lookupWebFinger = (resource) => {
+      lookups.push(resource.toString());
+      return Promise.resolve({
+        links: [
+          { rel: "self", type: "application/activity+json", href: OLD_IRI },
+        ],
+      });
+    };
+    fedCtx.getDocumentLoader = () => {
+      assert.fail("A signed loader is only needed to fetch a different actor");
+    };
+    const result = await execute({
+      schema,
+      document: searchObjectQuery,
+      variableValues: { query: `@alice@${HANDLE_HOST}` },
+      contextValue: makeUserContext(tx, viewer.account, { fedCtx }),
+      onError: "NO_PROPAGATE",
+    });
+
+    assert.equal(result.errors, undefined);
+    assert.deepEqual(toPlainJson(result.data), {
+      searchObject: { url: `/@alice@${HANDLE_HOST}` },
+    });
+    assert.deepEqual(lookups, [HANDLE]);
+  });
+});

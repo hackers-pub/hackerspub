@@ -216,20 +216,19 @@ async function searchAsHandle(ctx: UserContext, query: string) {
   // remote actors.
   if (ctx.account == null) return null;
 
-  // Try to fetch remote actor using federation context
-  const documentLoader = await ctx.fedCtx.getDocumentLoader({
-    identifier: ctx.account.id,
-  });
-
   if (actor != null) {
-    // The handle may have moved to another actor since it was cached:
+    // Check which IRI owns the handle before obtaining the signed loader.
+    const { id } = ctx.account;
     const holder = await refreshActorHandle(ctx.fedCtx, actor.id, {
       contextLoader: ctx.fedCtx.contextLoader,
-      getDocumentLoader: () => Promise.resolve(documentLoader),
+      getDocumentLoader: () => ctx.fedCtx.getDocumentLoader({ identifier: id }),
     });
     return { url: `/${(holder ?? actor).handle}` };
   }
 
+  const documentLoader = await ctx.fedCtx.getDocumentLoader({
+    identifier: ctx.account.id,
+  });
   let object;
   try {
     object = await ctx.fedCtx.lookupObject(query, { documentLoader });
