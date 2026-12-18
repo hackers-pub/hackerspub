@@ -2,10 +2,12 @@ import assert from "node:assert";
 import test from "node:test";
 import * as vocab from "@fedify/vocab";
 import { persistActor } from "@hackerspub/models/actor";
+import { runWithRequestWork } from "@hackerspub/models/request-work";
 import {
   actorHandleWriteLockTable,
   actorTable,
 } from "@hackerspub/models/schema";
+import { configure, reset } from "@logtape/logtape";
 import { DrizzleQueryError, eq, inArray } from "drizzle-orm";
 import postgres from "postgres";
 import { db } from "../test/database.ts";
@@ -450,6 +452,87 @@ test("persistActor() rolls back a handle release when the replacement cannot be 
   });
 });
 
+test("persistActor() rolls back a cancelled handoff when the caller catches the abort", async () => {
+  await withRollback(async (tx) => {
+    const fedCtx = createFedCtx(tx);
+    const previous = await insertRemoteActor(tx, {
+      username: "alice",
+      name: "Alice",
+      host: HANDLE_HOST,
+    });
+    const other = await insertRemoteActor(tx, {
+      username: "alice",
+      name: "Alice",
+      host: WEB_HOST,
+      handleHost: HANDLE_HOST,
+    });
+    const iri = `https://${HANDLE_HOST}/ap/users/alice`;
+    const handle = `acct:alice@${HANDLE_HOST}`;
+    serveWebFinger(fedCtx, { [`${HANDLE_HOST} ${handle}`]: jrd(handle, iri) });
+    const abort = new AbortController();
+    const reason = new Error("Test cancelled the handoff");
+    let releases = 0;
+    await configure({
+      sinks: {
+        abort(record) {
+          // The second release is logged after the first UPDATE succeeds.
+          if (record.properties.staleIri != null && ++releases === 2) {
+            abort.abort(reason);
+          }
+        },
+        meta() {},
+      },
+      loggers: [
+        {
+          category: ["hackerspub", "models", "actor"],
+          sinks: ["abort"],
+          lowestLevel: "info",
+        },
+        { category: ["logtape", "meta"], sinks: ["meta"] },
+      ],
+    });
+    try {
+      await assert.rejects(
+        () =>
+          withMockFetch(webFinger({}), () =>
+            runWithRequestWork(abort.signal, () =>
+              persistActor(
+                fedCtx,
+                new vocab.Person({
+                  id: new URL(iri),
+                  preferredUsername: "alice",
+                  inbox: new URL(`${iri}/inbox`),
+                }),
+                {
+                  documentLoader: fedCtx.documentLoader,
+                  featured: false,
+                  outbox: false,
+                },
+              ),
+            ),
+          ),
+        (error: unknown) =>
+          error instanceof DrizzleQueryError && error.cause === reason,
+      );
+    } finally {
+      await reset();
+    }
+
+    assert.equal(releases, 2);
+    for (const holder of [previous, other]) {
+      assert.equal(
+        (await tx.query.actorTable.findFirst({ where: { id: holder.id } }))
+          ?.handle,
+        holder.handle,
+      );
+    }
+    assert.equal(
+      await tx.query.actorTable.findFirst({ where: { iri } }),
+      undefined,
+    );
+  });
+});
+
 test("persistActor() rejects a stale snapshot when the canonical handle gained a holder", async () => {
   await withExclusiveTestDatabase(async () => {
     const username = "snapshot-alice";
@@ -478,34 +561,28 @@ test("persistActor() rejects a stale snapshot when the canonical handle gained a
     };
     try {
       await withMockFetch(webFinger(resources), async () => {
-        await assert.rejects(
-          () =>
-            db.transaction(
-              async (tx) => {
-                // Establish a snapshot before the first actor acquires the
-                // handle. Its write commits through the root DB connection.
-                await tx.query.actorTable.findFirst({
-                  where: { iri: firstIri },
-                });
-                assert.equal(
-                  (await persist(createFedCtx(db), firstIri))?.handle,
-                  `@${username}@${HANDLE_HOST}`,
-                );
-                // GraphQL can turn a resolver failure into an execution
-                // result. Even when the callback catches the Drizzle error,
-                // postgres.js must still roll back and reject the transaction.
-                await assert.rejects(
-                  () => persist(createFedCtx(tx), secondIri),
-                  (error: unknown) =>
-                    error instanceof DrizzleQueryError &&
-                    error.cause instanceof postgres.PostgresError &&
-                    error.cause.code === "40001",
-                );
-              },
-              { isolationLevel: "repeatable read" },
-            ),
-          (error: unknown) =>
-            error instanceof postgres.PostgresError && error.code === "40001",
+        await db.transaction(
+          async (tx) => {
+            // Establish a snapshot before the first actor acquires the
+            // handle. Its write commits through the root DB connection.
+            await tx.query.actorTable.findFirst({
+              where: { iri: firstIri },
+            });
+            assert.equal(
+              (await persist(createFedCtx(db), firstIri))?.handle,
+              `@${username}@${HANDLE_HOST}`,
+            );
+            // The savepoint reports the conflict while leaving the
+            // parent transaction usable by the caller.
+            await assert.rejects(
+              () => persist(createFedCtx(tx), secondIri),
+              (error: unknown) =>
+                error instanceof DrizzleQueryError &&
+                error.cause instanceof postgres.PostgresError &&
+                error.cause.code === "40001",
+            );
+          },
+          { isolationLevel: "repeatable read" },
         );
       });
       const holders = await db.query.actorTable.findMany({

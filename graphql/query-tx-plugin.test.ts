@@ -6,7 +6,7 @@ import {
   trackRequestWork,
 } from "@hackerspub/models/request-work";
 import { DrizzleQueryError } from "drizzle-orm";
-import { parse } from "graphql";
+import { GraphQLError, parse } from "graphql";
 import type { Plugin as EnvelopPlugin } from "graphql-yoga";
 import postgres from "postgres";
 import type { UserContext } from "./builder.ts";
@@ -450,6 +450,33 @@ test("useQuerySnapshotTransaction retries on serialization failure (40001)", asy
     (result as { data: { __typename: string } }).data.__typename,
     "Query",
   );
+});
+
+test("useQuerySnapshotTransaction retries a savepoint failure reported by a resolver", async () => {
+  const h = buildHarness("query Q { __typename }", "Q");
+  let calls = 0;
+  h.payload.executeFn = async () => {
+    if (++calls === 1) {
+      return {
+        errors: [
+          new GraphQLError("The actor handoff could not be serialized", {
+            originalError: new DrizzleQueryError(
+              "update",
+              [],
+              makePgError("40001"),
+            ),
+          }),
+        ],
+      };
+    }
+    return { data: { __typename: "Query" } };
+  };
+
+  await useQuerySnapshotTransaction().onExecute!(h.payload);
+  assert.deepEqual(await h.registeredExecute!(h.payload.args), {
+    data: { __typename: "Query" },
+  });
+  assert.equal(h.txCalls.length, 2);
 });
 
 test("useQuerySnapshotTransaction retries on deadlock (40P01)", async () => {

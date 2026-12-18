@@ -11,7 +11,7 @@ import * as vocab from "@fedify/vocab";
 import {
   type Database,
   type RelationsFilter,
-  runInTransaction,
+  isTransaction,
   type Transaction,
 } from "@hackerspub/models/db";
 import { getLogger } from "@logtape/logtape";
@@ -80,18 +80,15 @@ function runActorHandleWrite<T>(
   db: Database,
   write: (tx: Transaction) => Promise<T>,
 ): Promise<T> {
-  return runInTransaction(db, async (tx) => {
-    // Database row locks serialize separate transactions. Resolvers that share
-    // one transaction also need to keep each release and upsert together.
-    const previous = actorHandleWrites.get(tx);
-    const current =
-      previous == null ? write(tx) : previous.then(() => write(tx));
-    actorHandleWrites.set(tx, current);
-    try {
-      return await current;
-    } finally {
-      if (actorHandleWrites.get(tx) === current) actorHandleWrites.delete(tx);
-    }
+  if (!isTransaction(db)) return db.transaction(write);
+  // Queue the savepoint itself on the parent transaction so sibling actor
+  // writes cannot overlap. Roll back locally if a resolver catches an abort.
+  const run = () => db.transaction(write);
+  const previous = actorHandleWrites.get(db);
+  const current = previous == null ? run() : previous.then(run);
+  actorHandleWrites.set(db, current);
+  return current.finally(() => {
+    if (actorHandleWrites.get(db) === current) actorHandleWrites.delete(db);
   });
 }
 

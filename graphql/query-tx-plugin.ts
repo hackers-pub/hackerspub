@@ -6,6 +6,7 @@ import { DrizzleQueryError } from "drizzle-orm";
 import {
   type DocumentNode,
   type ExecutionArgs,
+  type GraphQLError,
   Kind,
   type OperationDefinitionNode,
 } from "graphql";
@@ -118,7 +119,18 @@ export function useQuerySnapshotTransaction({
                   afterCommit,
                 };
                 try {
-                  return await wrappedExecute(innerArgs);
+                  const result = await wrappedExecute(innerArgs);
+                  // A resolver savepoint can roll back before GraphQL reports
+                  // the error, leaving the outer transaction able to commit.
+                  if ("errors" in result) {
+                    const errors: readonly GraphQLError[] | undefined =
+                      result.errors;
+                    const retryable = errors?.find((error) =>
+                      isRetryableError(error.originalError),
+                    );
+                    if (retryable != null) throw retryable.originalError;
+                  }
+                  return result;
                 } finally {
                   // GraphQL can finish on a non-null error before parallel
                   // sibling work finishes. Keep every late resolver/SQL task
