@@ -58,7 +58,13 @@ const searchObjectQuery = parse(`
  */
 async function setUp(
   tx: Parameters<Parameters<typeof withRollback>[0]>[0],
-  confirmsHandoff = true,
+  {
+    confirmsHandoff = true,
+    reverseHandle,
+  }: {
+    confirmsHandoff?: boolean;
+    reverseHandle?: string;
+  } = {},
 ) {
   await insertRemoteActor(tx, {
     username: "alice",
@@ -96,10 +102,14 @@ async function setUp(
   const fetch: typeof globalThis.fetch = (input) => {
     const url = new URL(input instanceof Request ? input.url : input);
     const resource = url.searchParams.get("resource");
-    // The canonical handle has WebFinger, but the new IRI has no JRD of its own.
-    if (url.pathname === "/.well-known/webfinger" && resource === HANDLE) {
+    // By default, the handle has WebFinger but the new IRI has no JRD.
+    let jrd = resource === HANDLE ? document : null;
+    if (resource === NEW_IRI && reverseHandle != null) {
+      jrd = { ...document, subject: reverseHandle };
+    }
+    if (url.pathname === "/.well-known/webfinger" && jrd != null) {
       return Promise.resolve(
-        Response.json(document, {
+        Response.json(jrd, {
           headers: { "Content-Type": "application/jrd+json" },
         }),
       );
@@ -230,7 +240,9 @@ test("actorByHandle does not re-check a cached handle for guests", async () => {
 
 test("actorByHandle keeps the cached holder if a different domain cannot confirm the handoff", async () => {
   await withRollback(async (tx) => {
-    const { fedCtx, fetch, viewer } = await setUp(tx, false);
+    const { fedCtx, fetch, viewer } = await setUp(tx, {
+      confirmsHandoff: false,
+    });
     const replacement = await insertRemoteActor(tx, {
       username: "alice",
       name: "Alice",
@@ -260,6 +272,47 @@ test("actorByHandle keeps the cached holder if a different domain cannot confirm
     );
   });
 });
+
+for (const { name, reverseHandle, confirmsHandoff, expectedIri } of [
+  {
+    name: "accepts an agreeing reverse handle from the receiving actor",
+    reverseHandle: HANDLE,
+    confirmsHandoff: false,
+    expectedIri: NEW_IRI,
+  },
+  {
+    name: "keeps the previous holder if reverse discovery gives another handle",
+    reverseHandle: `acct:alice@${WEB_HOST}`,
+    // The alias would suffice if reverse discovery returned no handle.
+    confirmsHandoff: true,
+    expectedIri: OLD_IRI,
+  },
+]) {
+  test(`actorByHandle ${name}`, async () => {
+    await withRollback(async (tx) => {
+      const { fedCtx, fetch, viewer } = await setUp(tx, {
+        confirmsHandoff,
+        reverseHandle,
+      });
+      const result = await withMockFetch(
+        fetch,
+        async () =>
+          await execute({
+            schema,
+            document: actorByHandleQuery,
+            variableValues: { handle: `@alice@${HANDLE_HOST}` },
+            contextValue: makeUserContext(tx, viewer.account, { fedCtx }),
+            onError: "NO_PROPAGATE",
+          }),
+      );
+
+      assert.equal(result.errors, undefined);
+      assert.deepEqual(toPlainJson(result.data), {
+        actorByHandle: { iri: expectedIri, handle: `@alice@${HANDLE_HOST}` },
+      });
+    });
+  });
+}
 
 test("searchObject finds the actor a cached handle has moved to", async () => {
   await withRollback(async (tx) => {

@@ -766,9 +766,8 @@ export const HANDLE_RECHECK_INTERVAL_MS = 60 * 60 * 1000;
 
 /**
  * Checks whether a remote actor that a handle lookup found in the database
- * still holds the handle, and if the handle's WebFinger now links to
- * another actor, fetches and persists that one, which takes the handle
- * over (see `persistActor()`).
+ * still holds the handle. If the handle's WebFinger links to another actor,
+ * fetches that actor and persists it only if it corroborates the handoff.
  *
  * This lets a lookup by handle notice that an account moved to a new IRI
  * while keeping its handle, which no activity from the old actor announces.
