@@ -1,3 +1,4 @@
+import type { Uuid } from "@hackerspub/models/uuid";
 import { Link, Meta } from "@solidjs/meta";
 import { type RouteDefinition, useParams } from "@solidjs/router";
 import { decodeRouteParam } from "~/lib/routeParam.ts";
@@ -23,11 +24,13 @@ import { useLingui } from "~/lib/i18n/macro.ts";
 import {
   PROFILE_PAGE_BASE_QUERY_KEY,
   PROFILE_PAGE_PINS_QUERY_KEY,
+  PROFILE_PAGE_POSTS_BY_ID_QUERY_KEY,
   PROFILE_PAGE_POSTS_QUERY_KEY,
   profileContentRevalidating,
 } from "~/lib/profileContentQueries.ts";
 import IconPin from "~icons/lucide/pin";
 import type { ProfilePageBaseQuery } from "~/__generated__/ProfilePageBaseQuery.graphql.ts";
+import type { ProfilePageContentByIdQuery } from "~/__generated__/ProfilePageContentByIdQuery.graphql.ts";
 import type { ProfilePageContentQuery } from "~/__generated__/ProfilePageContentQuery.graphql.ts";
 import type { ProfilePagePinsQuery } from "~/__generated__/ProfilePagePinsQuery.graphql.ts";
 import {
@@ -66,6 +69,7 @@ const ProfilePageBaseQuery = graphql`
   query ProfilePageBaseQuery($handle: String!, $actingAccountId: ID) {
     actorByHandle(handle: $handle, allowLocalHandle: true) {
       id
+      uuid
       rawName
       username
       url
@@ -104,16 +108,40 @@ const ProfilePageContentQuery = graphql`
   }
 `;
 
+const ProfilePageContentByIdQuery = graphql`
+  query ProfilePageContentByIdQuery(
+    $actorId: UUID!
+    $locale: Locale
+    $actingAccountId: ID
+  ) {
+    actorByUuid(uuid: $actorId) {
+      id
+      isViewer(actingAccountId: $actingAccountId)
+      viewerBlocks(actingAccountId: $actingAccountId)
+      blocksViewer(actingAccountId: $actingAccountId)
+      posts(first: 20, actingAccountId: $actingAccountId)
+        @connection(key: "ActorPostList_posts") {
+        __id
+        edges {
+          cursor
+        }
+      }
+      ...ActorPostList_posts
+        @arguments(locale: $locale, actingAccountId: $actingAccountId)
+    }
+  }
+`;
+
 // Loaded client-side only (via createEffect) so that SSR never sends a query
 // that would hit the complexity limit for unauthenticated users.  Complexity of
 // pins(5) × PostCard is ~12 200, which is under 20 000 on its own.
 const ProfilePagePinsQuery = graphql`
   query ProfilePagePinsQuery(
-    $handle: String!
+    $actorId: UUID!
     $locale: Locale
     $actingAccountId: ID
   ) {
-    actorByHandle(handle: $handle, allowLocalHandle: true) {
+    actorByUuid(uuid: $actorId) {
       id
       isViewer(actingAccountId: $actingAccountId)
       pins(first: 20) @connection(key: "ProfilePage_pins") {
@@ -157,12 +185,23 @@ const loadContentQuery = routePreloadedQuery(
   PROFILE_PAGE_POSTS_QUERY_KEY,
 );
 
+const loadContentByIdQuery = routePreloadedQuery(
+  (actorId: Uuid, locale: string, actingAccountId: string | null) =>
+    loadQuery<ProfilePageContentByIdQuery>(
+      useRelayEnvironment()(),
+      ProfilePageContentByIdQuery,
+      { actorId, locale, actingAccountId },
+      { fetchPolicy: "store-and-network" },
+    ),
+  PROFILE_PAGE_POSTS_BY_ID_QUERY_KEY,
+);
+
 const loadPinsQuery = routePreloadedQuery(
-  (handle: string, locale: string, actingAccountId: string | null) =>
+  (actorId: Uuid, locale: string, actingAccountId: string | null) =>
     loadQuery<ProfilePagePinsQuery>(
       useRelayEnvironment()(),
       ProfilePagePinsQuery,
-      { handle, locale, actingAccountId },
+      { actorId, locale, actingAccountId },
       { fetchPolicy: "store-and-network" },
     ),
   PROFILE_PAGE_PINS_QUERY_KEY,
@@ -206,21 +245,54 @@ export default function ProfilePage() {
   //
   // The hydrated guard ensures the createEffect body does not run until after
   // onMount fires (which is guaranteed post-hydration). createEffect then
-  // tracks params.handle and i18n.locale reactively so pins reload on
+  // tracks the header actor and i18n.locale reactively so pins reload on
   // subsequent navigations to other profiles.
   const [hydrated, setHydrated] = createSignal(false);
   onMount(() => setHydrated(true));
+
+  // Keep both initial handle queries in parallel. During a handoff they can
+  // resolve to different actors, so fetch posts for the header's actor by ID.
+  const contentByIdData = createPreloadedQuery<ProfilePageContentByIdQuery>(
+    ProfilePageContentByIdQuery,
+    () => {
+      if (!hydrated()) return null;
+      const actor = baseData()?.actorByHandle;
+      const content = contentData();
+      if (
+        actor == null ||
+        content == null ||
+        content.actorByHandle?.id === actor.id
+      ) {
+        return null;
+      }
+      return loadContentByIdQuery(
+        actor.uuid,
+        i18n.locale,
+        actingAccountId() ?? null,
+      );
+    },
+  );
+  function getContentActor(
+    actorId: string,
+    initial: ProfilePageContentQuery["response"]["actorByHandle"],
+  ) {
+    if (initial?.id === actorId) return initial;
+    const recovered = contentByIdData()?.actorByUuid;
+    return recovered?.id === actorId ? recovered : null;
+  }
+
   const [pinsQueryRef, setPinsQueryRef] = createSignal<ReturnType<
     typeof loadPinsQuery
   > | null>(null);
   createEffect(() => {
     if (!hydrated()) return;
+    const actor = baseData()?.actorByHandle;
+    if (actor == null) {
+      setPinsQueryRef(null);
+      return;
+    }
     setPinsQueryRef(
-      loadPinsQuery(
-        decodeRouteParam(params.handle!),
-        i18n.locale,
-        actingAccountId() ?? null,
-      ),
+      loadPinsQuery(actor.uuid, i18n.locale, actingAccountId() ?? null),
     );
   });
   const pinsData = createPreloadedQuery<ProfilePagePinsQuery>(
@@ -300,11 +372,7 @@ export default function ProfilePage() {
                   {(content) => (
                     <Show
                       keyed
-                      when={
-                        content.actorByHandle?.id === actor.id
-                          ? content.actorByHandle
-                          : undefined
-                      }
+                      when={getContentActor(actor.id, content.actorByHandle)}
                       fallback={<PostListSkeleton />}
                     >
                       {(contentActor) => {
@@ -319,7 +387,7 @@ export default function ProfilePage() {
                         // previous profile during navigation while base has updated
                         // but the pins query response is still in flight.
                         const pinsActor = () => {
-                          const pa = pinsData()?.actorByHandle;
+                          const pa = pinsData()?.actorByUuid;
                           return pa?.id === contentActor.id ? pa : null;
                         };
                         const pinConnections = () => {
