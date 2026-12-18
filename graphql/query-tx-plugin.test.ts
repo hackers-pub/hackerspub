@@ -5,6 +5,8 @@ import {
   runWithRequestWork,
   trackRequestWork,
 } from "@hackerspub/models/request-work";
+import { createContextCache, initContextCache } from "@pothos/core";
+import DataLoader from "dataloader";
 import { DrizzleQueryError } from "drizzle-orm";
 import { GraphQLError, parse } from "graphql";
 import type { Plugin as EnvelopPlugin } from "graphql-yoga";
@@ -169,7 +171,7 @@ test("useQuerySnapshotTransaction wraps a query in REPEATABLE READ", async () =>
     "tx",
     "Fedify helpers must close over the transaction-scoped context",
   );
-  // The originals are restored once execute returns.
+  // The request context retains its original database handles.
   assert.deepEqual(
     (h.payload.args.contextValue as unknown as { db: { id: string } }).db.id,
     "root-db",
@@ -198,11 +200,13 @@ test("useQuerySnapshotTransaction skips explicitly classified cheap queries", as
   assert.equal(h.txCalls.length, 0);
 });
 
-test("useQuerySnapshotTransaction drains raw siblings before context restoration and commit", async () => {
+test("useQuerySnapshotTransaction drains raw siblings before committing the snapshot", async () => {
   const h = buildHarness("query Q { __typename }", "Q");
   const sibling = Promise.withResolvers<void>();
   const returned = Promise.withResolvers<void>();
-  h.payload.executeFn = (async () => {
+  let executionCtx: UserContext | undefined;
+  h.payload.executeFn = (async (args) => {
+    executionCtx = args.contextValue as UserContext;
     trackRequestWork(sibling.promise);
     returned.resolve();
     return { data: null };
@@ -221,14 +225,15 @@ test("useQuerySnapshotTransaction drains raw siblings before context restoration
   await setImmediate();
   assert.equal(completed, false);
   assert.equal(h.transactionState.open, true);
-  const live = h.payload.args.contextValue as UserContext;
-  assert.equal((live.db as unknown as { id: string }).id, "tx");
-  assert.equal((live.fedCtx.db as unknown as { id: string }).id, "tx");
+  assert.ok(executionCtx);
+  assert.equal((executionCtx.db as unknown as { id: string }).id, "tx");
+  assert.equal((executionCtx.fedCtx.db as unknown as { id: string }).id, "tx");
   sibling.resolve();
   await execution;
   assert.equal(h.transactionState.open, false);
-  assert.equal(live.db, h.stubDb);
-  assert.equal(live.fedCtx, h.fedData);
+  const requestCtx = h.payload.args.contextValue as UserContext;
+  assert.equal(requestCtx.db, h.stubDb);
+  assert.equal(requestCtx.fedCtx, h.fedData);
 });
 
 test("useQuerySnapshotTransaction drains a failed attempt before retry and after-commit tasks", async () => {
@@ -318,7 +323,7 @@ test("useQuerySnapshotTransaction continues after an after-commit failure", asyn
   );
 });
 
-test("useQuerySnapshotTransaction restores db handles when execute throws", async () => {
+test("useQuerySnapshotTransaction preserves the request db handles when execute throws", async () => {
   const plugin = useQuerySnapshotTransaction();
   const h = buildHarness("query Q { __typename }", "Q");
   h.payload.executeFn = (() => {
@@ -452,11 +457,27 @@ test("useQuerySnapshotTransaction retries on serialization failure (40001)", asy
   );
 });
 
-test("useQuerySnapshotTransaction retries a savepoint failure reported by a resolver", async () => {
+test("useQuerySnapshotTransaction starts with fresh caches when a resolver reports a savepoint failure", async () => {
   const h = buildHarness("query Q { __typename }", "Q");
+  const requestCtx = h.payload.args.contextValue as UserContext;
+  Object.assign(requestCtx, initContextCache());
+  const pothosCache = createContextCache((_ctx: UserContext) => new Set());
+  pothosCache(requestCtx).add("request");
+  requestCtx.actorByIdLoader = new DataLoader(async (keys) =>
+    keys.map(() => null),
+  );
   let calls = 0;
-  h.payload.executeFn = async () => {
+  h.payload.executeFn = async (args) => {
+    const ctx = args.contextValue as UserContext;
+    assert.equal(ctx.actorByIdLoader, undefined);
+    assert.equal(ctx.postVisibleLoader, undefined);
+    assert.equal(pothosCache(ctx).size, 0);
     if (++calls === 1) {
+      ctx.actorByIdLoader = new DataLoader(async (keys) =>
+        keys.map(() => null),
+      );
+      ctx.postVisibleLoader = new Map();
+      pothosCache(ctx).add("first attempt");
       return {
         errors: [
           new GraphQLError("The actor handoff could not be serialized", {
@@ -477,6 +498,7 @@ test("useQuerySnapshotTransaction retries a savepoint failure reported by a reso
     data: { __typename: "Query" },
   });
   assert.equal(h.txCalls.length, 2);
+  assert.deepEqual(pothosCache(requestCtx), new Set(["request"]));
 });
 
 test("useQuerySnapshotTransaction retries on deadlock (40P01)", async () => {

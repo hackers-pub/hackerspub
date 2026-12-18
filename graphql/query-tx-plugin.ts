@@ -2,6 +2,7 @@ import type { AfterCommitTask } from "@hackerspub/models/context";
 import type { Database } from "@hackerspub/models/db";
 import { drainRequestWork } from "@hackerspub/models/request-work";
 import { getLogger } from "@logtape/logtape";
+import { initContextCache } from "@pothos/core";
 import { DrizzleQueryError } from "drizzle-orm";
 import {
   type DocumentNode,
@@ -82,6 +83,8 @@ export function useQuerySnapshotTransaction({
       const rootDb = ctx.db;
 
       setExecuteFn(async (innerArgs) => {
+        const requestCtx = innerArgs.contextValue as UserContext;
+        const now = requestCtx.now ?? new Date();
         let attempt = 0;
         while (true) {
           const afterCommit: AfterCommitTask[] = [];
@@ -89,37 +92,39 @@ export function useQuerySnapshotTransaction({
           try {
             result = await rootDb.transaction(
               async (tx) => {
-                // Swap every database handle reachable through the context so
-                // both direct Drizzle access (`ctx.db` for resolvers and
-                // Pothos drizzle's re-fetches, via the schema's
-                // `drizzle.client: (ctx) => ctx.db` factory) and federation
-                // helpers share the same snapshot.  Rebinding the complete
-                // application context is necessary because methods such as
-                // `lookupObject` and `sendActivity` close over the underlying
-                // Fedify context and its `data.db`; changing only `fedCtx.db`
-                // leaves those methods on the root pool.  `contextValue` is
-                // typed `Readonly` by envelop, but at runtime it is the same
-                // object resolvers consume, and per-request mutation is the
-                // standard envelop pattern for request-scoped overrides.
-                const liveCtx =
-                  innerArgs.contextValue as unknown as UserContext;
-                const originalDb = liveCtx.db;
-                const originalFedCtx = liveCtx.fedCtx;
-                // Cast: PostgresJsTransaction structurally satisfies the
-                // PostgresJsDatabase interface (both extend PgAsyncDatabase),
-                // but Drizzle's nominal class typing makes TypeScript reject
-                // direct assignment.  The runtime contract is identical for
-                // every method Pothos and resolvers call.
+                // Give each snapshot its own loaders, including caches keyed
+                // by the context object or Pothos's context cache symbol.
+                // Drizzle's nominal types require a cast even though the
+                // transaction supports the database methods resolvers use.
                 const txAsDb = tx as unknown as Database;
-                liveCtx.db = txAsDb;
-                liveCtx.fedCtx = {
-                  ...originalFedCtx.withDatabase(txAsDb),
+                const executionCtx: UserContext = {
+                  ...initContextCache(),
+                  altTextGenerator: requestCtx.altTextGenerator,
                   db: txAsDb,
-                  rootDb,
-                  afterCommit,
+                  kv: requestCtx.kv,
+                  disk: requestCtx.disk,
+                  email: requestCtx.email,
+                  emailAuth: requestCtx.emailAuth,
+                  emailFrom: requestCtx.emailFrom,
+                  // Fedify methods close over their context data, so they
+                  // must be rebound to the current snapshot as well.
+                  fedCtx: {
+                    ...requestCtx.fedCtx.withDatabase(txAsDb),
+                    db: txAsDb,
+                    rootDb,
+                    afterCommit,
+                  },
+                  request: requestCtx.request,
+                  connectionInfo: requestCtx.connectionInfo,
+                  session: requestCtx.session,
+                  account: requestCtx.account,
+                  now,
                 };
                 try {
-                  const result = await wrappedExecute(innerArgs);
+                  const result = await wrappedExecute({
+                    ...innerArgs,
+                    contextValue: executionCtx,
+                  });
                   // A resolver savepoint can roll back before GraphQL reports
                   // the error, leaving the outer transaction able to commit.
                   if ("errors" in result) {
@@ -137,8 +142,6 @@ export function useQuerySnapshotTransaction({
                   // on this transaction until its real completion, also when
                   // execution throws and the transaction will be retried.
                   await drainRequestWork();
-                  liveCtx.db = originalDb;
-                  liveCtx.fedCtx = originalFedCtx;
                 }
               },
               { isolationLevel: "repeatable read" },
