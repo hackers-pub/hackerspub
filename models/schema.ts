@@ -793,6 +793,12 @@ export const actorTable = pgTable(
 export type Actor = typeof actorTable.$inferSelect;
 export type NewActor = typeof actorTable.$inferInsert;
 
+// A write to this row serializes remote actor claims even when the handle has
+// no holder yet or a caller is using PostgreSQL's REPEATABLE READ isolation.
+export const actorHandleWriteLockTable = pgTable("actor_handle_write_lock", {
+  key: text().primaryKey(),
+});
+
 export const followingTable = pgTable(
   "following",
   {

@@ -5,6 +5,7 @@ import {
   runWithRequestWork,
   trackRequestWork,
 } from "@hackerspub/models/request-work";
+import { DrizzleQueryError } from "drizzle-orm";
 import { parse } from "graphql";
 import type { Plugin as EnvelopPlugin } from "graphql-yoga";
 import postgres from "postgres";
@@ -415,7 +416,8 @@ test("useQuerySnapshotTransaction retries on serialization failure (40001)", asy
     ): Promise<unknown> {
       const n = ++calls;
       txCalls.push(n);
-      if (n === 1) throw makePgError("40001");
+      if (n === 1)
+        throw new DrizzleQueryError("insert", [], makePgError("40001"));
       return await cb({ id: "tx" });
     },
   };

@@ -3,8 +3,16 @@ import test from "node:test";
 import * as vocab from "@fedify/vocab";
 import { persistActor } from "@hackerspub/models/actor";
 import {
+  actorHandleWriteLockTable,
+  actorTable,
+} from "@hackerspub/models/schema";
+import { DrizzleQueryError, eq, inArray } from "drizzle-orm";
+import postgres from "postgres";
+import { db } from "../test/database.ts";
+import {
   createFedCtx,
   insertRemoteActor,
+  withExclusiveTestDatabase,
   withMockFetch,
   withRollback,
 } from "../test/postgres.ts";
@@ -311,5 +319,253 @@ test("persistActor() preserves a distinct canonical handle on the same instance"
       where: { id: existing.id },
     });
     assert.equal(kept?.handle, existing.handle);
+  });
+});
+
+test("persistActor() keeps an existing handle during an inconclusive handoff", async () => {
+  await withRollback(async (tx) => {
+    const fedCtx = createFedCtx(tx);
+    const first = await insertRemoteActor(tx, {
+      username: "alice",
+      name: "Earlier Alice",
+      host: HANDLE_HOST,
+    });
+    const current = await insertRemoteActor(tx, {
+      username: "alice",
+      name: "Current Alice",
+      host: WEB_HOST,
+      handleHost: HANDLE_HOST,
+    });
+    serveWebFinger(fedCtx, {});
+    const persisted = await withMockFetch(webFinger({}), () =>
+      persistActor(
+        fedCtx,
+        new vocab.Person({
+          id: new URL(current.iri),
+          preferredUsername: "alice",
+          inbox: new URL(current.inboxUrl),
+        }),
+        { featured: false, outbox: false },
+      ),
+    );
+
+    assert.equal(persisted?.handle, current.handle);
+    const other = await tx.query.actorTable.findFirst({
+      where: { id: first.id },
+    });
+    assert.equal(other?.handle, first.handle);
+  });
+});
+
+test("persistActor() replaces a same-instance claimant after its own domain confirms it moved", async () => {
+  await withRollback(async (tx) => {
+    const fedCtx = createFedCtx(tx);
+    const previous = await insertRemoteActor(tx, {
+      username: "alice",
+      name: "Previous Alice",
+      host: WEB_HOST,
+      handleHost: HANDLE_HOST,
+      iri: `https://${WEB_HOST}/users/previous`,
+    });
+    const iri = `https://${WEB_HOST}/users/incoming`;
+    const incoming = `acct:alice@${WEB_HOST}`;
+    const previousHandle = `acct:alice@${HANDLE_HOST}`;
+    const resources = {
+      [`${WEB_HOST} ${incoming}`]: jrd(incoming, iri),
+      [`${HANDLE_HOST} ${previousHandle}`]: jrd(previousHandle, iri),
+    };
+    serveWebFinger(fedCtx, resources);
+
+    const persisted = await withMockFetch(webFinger(resources), () =>
+      persistActor(
+        fedCtx,
+        new vocab.Person({
+          id: new URL(iri),
+          preferredUsername: "alice",
+          inbox: new URL(`${iri}/inbox`),
+        }),
+        { featured: false, outbox: false },
+      ),
+    );
+
+    assert.equal(persisted?.handle, `@alice@${WEB_HOST}`);
+    const renamed = await tx.query.actorTable.findFirst({
+      where: { id: previous.id },
+    });
+    assert.equal(renamed?.username, `! ${previous.id}`);
+  });
+});
+
+test("persistActor() rolls back a handle release when the replacement cannot be stored", async () => {
+  await withExclusiveTestDatabase(async () => {
+    const username = "atomic-alice";
+    const oldIri = `https://${HANDLE_HOST}/users/${username}`;
+    const iri = `https://${HANDLE_HOST}/ap/users/${username}`;
+    const handle = `acct:${username}@${HANDLE_HOST}`;
+    await db.transaction((tx) =>
+      insertRemoteActor(tx, {
+        username,
+        name: "Alice",
+        host: HANDLE_HOST,
+        iri: oldIri,
+      }),
+    );
+    try {
+      const fedCtx = createFedCtx(db);
+      serveWebFinger(fedCtx, {
+        [`${HANDLE_HOST} ${handle}`]: jrd(handle, iri),
+      });
+      // PostgreSQL rejects NUL in a text column. This fails the actor write
+      // after its claim has been verified and the old row has been renamed.
+      await assert.rejects(
+        () =>
+          withMockFetch(webFinger({}), () =>
+            persistActor(
+              fedCtx,
+              new vocab.Person({
+                id: new URL(iri),
+                preferredUsername: username,
+                name: "Alice\u0000",
+                inbox: new URL(`${iri}/inbox`),
+              }),
+              { outbox: false, featured: false },
+            ),
+          ),
+        (error: unknown) =>
+          error instanceof DrizzleQueryError &&
+          error.cause instanceof postgres.PostgresError &&
+          error.cause.code === "22021",
+      );
+      assert.equal(
+        (await db.query.actorTable.findFirst({ where: { iri: oldIri } }))
+          ?.username,
+        username,
+      );
+    } finally {
+      await db.delete(actorTable).where(inArray(actorTable.iri, [oldIri, iri]));
+      await db
+        .delete(actorHandleWriteLockTable)
+        .where(eq(actorHandleWriteLockTable.key, `${username}@${HANDLE_HOST}`));
+    }
+  });
+});
+
+test("persistActor() rejects a stale snapshot when the canonical handle gained a holder", async () => {
+  await withExclusiveTestDatabase(async () => {
+    const username = "snapshot-alice";
+    const handle = `acct:${username}@${HANDLE_HOST}`;
+    const firstIri = `https://${HANDLE_HOST}/users/${username}`;
+    const secondIri = `https://${WEB_HOST}/users/${username}`;
+    const document = {
+      ...jrd(handle, firstIri),
+      aliases: [firstIri, secondIri],
+    };
+    const resources = {
+      [`${HANDLE_HOST} ${handle}`]: document,
+      [`${WEB_HOST} ${secondIri}`]: document,
+    };
+    const persist = (ctx: ReturnType<typeof createFedCtx>, iri: string) => {
+      serveWebFinger(ctx, resources);
+      return persistActor(
+        ctx,
+        new vocab.Person({
+          id: new URL(iri),
+          preferredUsername: username,
+          inbox: new URL(`${iri}/inbox`),
+        }),
+        { featured: false, outbox: false },
+      );
+    };
+    try {
+      await withMockFetch(webFinger(resources), async () => {
+        await assert.rejects(
+          () =>
+            db.transaction(
+              async (tx) => {
+                // Establish a snapshot before the first actor acquires the
+                // handle. Its write commits through the root DB connection.
+                await tx.query.actorTable.findFirst({
+                  where: { iri: firstIri },
+                });
+                assert.equal(
+                  (await persist(createFedCtx(db), firstIri))?.handle,
+                  `@${username}@${HANDLE_HOST}`,
+                );
+                // GraphQL can turn a resolver failure into an execution
+                // result. Even when the callback catches the Drizzle error,
+                // postgres.js must still roll back and reject the transaction.
+                await assert.rejects(
+                  () => persist(createFedCtx(tx), secondIri),
+                  (error: unknown) =>
+                    error instanceof DrizzleQueryError &&
+                    error.cause instanceof postgres.PostgresError &&
+                    error.cause.code === "40001",
+                );
+              },
+              { isolationLevel: "repeatable read" },
+            ),
+          (error: unknown) =>
+            error instanceof postgres.PostgresError && error.code === "40001",
+        );
+      });
+      const holders = await db.query.actorTable.findMany({
+        where: { username, handleHost: HANDLE_HOST },
+      });
+      assert.deepEqual(
+        holders.map(({ iri }) => iri),
+        [firstIri],
+      );
+    } finally {
+      await db
+        .delete(actorTable)
+        .where(inArray(actorTable.iri, [firstIri, secondIri]));
+      await db
+        .delete(actorHandleWriteLockTable)
+        .where(
+          inArray(actorHandleWriteLockTable.key, [
+            `${username}@${HANDLE_HOST}`,
+            `${username}@${WEB_HOST}`,
+          ]),
+        );
+    }
+  });
+});
+
+test("persistActor() serializes handle claims within the same transaction", async () => {
+  await withRollback(async (tx) => {
+    const fedCtx = createFedCtx(tx);
+    const firstIri = `https://${HANDLE_HOST}/users/alice`;
+    const secondIri = `https://${WEB_HOST}/users/alice`;
+    const handle = `acct:alice@${HANDLE_HOST}`;
+    const document = {
+      ...jrd(handle, firstIri),
+      aliases: [firstIri, secondIri],
+    };
+    const resources = {
+      [`${HANDLE_HOST} ${handle}`]: document,
+      [`${WEB_HOST} ${secondIri}`]: document,
+    };
+    serveWebFinger(fedCtx, resources);
+
+    await withMockFetch(webFinger(resources), () =>
+      Promise.all(
+        [firstIri, secondIri].map((iri) =>
+          persistActor(
+            fedCtx,
+            new vocab.Person({
+              id: new URL(iri),
+              preferredUsername: "alice",
+              inbox: new URL(`${iri}/inbox`),
+            }),
+            { featured: false, outbox: false },
+          ),
+        ),
+      ),
+    );
+
+    const holders = await tx.query.actorTable.findMany({
+      where: { username: "alice", handleHost: HANDLE_HOST },
+    });
+    assert.equal(holders.length, 1);
   });
 });

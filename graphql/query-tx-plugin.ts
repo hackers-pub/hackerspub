@@ -2,6 +2,7 @@ import type { AfterCommitTask } from "@hackerspub/models/context";
 import type { Database } from "@hackerspub/models/db";
 import { drainRequestWork } from "@hackerspub/models/request-work";
 import { getLogger } from "@logtape/logtape";
+import { DrizzleQueryError } from "drizzle-orm";
 import {
   type DocumentNode,
   type ExecutionArgs,
@@ -52,8 +53,10 @@ const RETRYABLE_PG_CODES = new Set(["40001", "40P01"]);
 const logger = getLogger(["hackerspub", "graphql", "query-tx-plugin"]);
 
 export function isRetryableError(err: unknown): boolean {
+  const error = err instanceof DrizzleQueryError ? err.cause : err;
   return (
-    err instanceof postgres.PostgresError && RETRYABLE_PG_CODES.has(err.code)
+    error instanceof postgres.PostgresError &&
+    RETRYABLE_PG_CODES.has(error.code)
   );
 }
 
