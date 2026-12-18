@@ -1236,9 +1236,10 @@ builder.queryFields((t) => ({
       "`@alice@mastodon.social` or `alice@hackers.pub`). For `user@host` " +
       "handles not already in the local cache, triggers an outbound " +
       "WebFinger + ActivityPub fetch and persists the result. For a " +
-      "cached remote actor, re-checks the handle's WebFinger, caching that " +
-      "check for one hour per actor. If the new actor confirms the handoff, " +
-      "returns it so accounts can keep their handle after an IRI change. " +
+      "cached remote actor, re-checks its canonical handle's WebFinger, " +
+      "caching the check for one hour per handle assignment. If the new actor " +
+      "confirms the handoff, returns it so accounts can keep their handle " +
+      "after an IRI change. Cached instance aliases return the matching actor. " +
       "Both only happen for authenticated requests, since unauthenticated " +
       "callers are not allowed to spawn outbound federation lookups.",
     args: {
@@ -1257,6 +1258,7 @@ builder.queryFields((t) => ({
         const [username, host] = split;
         actor = (await ctx.db.query.actorTable.findFirst(
           query({
+            columns: { handleHost: true },
             where: {
               username,
               OR: [{ instanceHost: host }, { handleHost: host }],
@@ -1272,7 +1274,7 @@ builder.queryFields((t) => ({
       }
       if (actor != null) {
         const account = ctx.account;
-        if (account == null || split.length !== 2) return actor;
+        if (account == null || split[1] !== actor.handleHost) return actor;
         const holder = await refreshActorHandle(ctx.fedCtx, actor.id, {
           contextLoader: ctx.fedCtx.contextLoader,
           getDocumentLoader: () =>

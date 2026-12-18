@@ -61,16 +61,20 @@ async function setUp(
   {
     confirmsHandoff = true,
     reverseHandle,
+    previousHost = HANDLE_HOST,
   }: {
     confirmsHandoff?: boolean;
     reverseHandle?: string;
+    previousHost?: string;
   } = {},
 ) {
+  const previousIri = `https://${previousHost}/users/alice`;
   await insertRemoteActor(tx, {
     username: "alice",
     name: "Alice",
-    host: HANDLE_HOST,
-    iri: OLD_IRI,
+    host: previousHost,
+    handleHost: HANDLE_HOST,
+    iri: previousIri,
   });
   const lookups: string[] = [];
   const fedCtx = createFedCtx(tx, {
@@ -83,7 +87,7 @@ async function setUp(
               preferredUsername: "alice",
               name: "Alice",
               inbox: new URL(`${NEW_IRI}/inbox`),
-              aliases: confirmsHandoff ? [new URL(OLD_IRI)] : [],
+              aliases: confirmsHandoff ? [new URL(previousIri)] : [],
             })
           : null,
       );
@@ -183,6 +187,53 @@ test("actorByHandle finds the actor a cached handle has moved to", async () => {
       persistActor(fedCtx, replacement, { featured: false, outbox: false }),
     );
     assert.equal(renamed?.handle, `@alice@${WEB_HOST}`);
+  });
+});
+
+test("a cached instance alias does not follow a canonical handle handoff", async () => {
+  await withRollback(async (tx) => {
+    const previousHost = "9.9.9.9";
+    const { fedCtx, fetch, lookups, viewer } = await setUp(tx, {
+      previousHost,
+    });
+    const alias = `@alice@${previousHost}`;
+    const canonical = `@alice@${HANDLE_HOST}`;
+    const contextValue = makeUserContext(tx, viewer.account, { fedCtx });
+    const lookup = (handle: string) =>
+      execute({
+        schema,
+        document: actorByHandleQuery,
+        variableValues: { handle },
+        contextValue,
+        onError: "NO_PROPAGATE",
+      });
+    await withMockFetch(fetch, async () => {
+      const byAlias = await lookup(alias);
+      assert.equal(byAlias.errors, undefined);
+      assert.deepEqual(toPlainJson(byAlias.data), {
+        actorByHandle: {
+          iri: `https://${previousHost}/users/alice`,
+          handle: canonical,
+        },
+      });
+      const search = await execute({
+        schema,
+        document: searchObjectQuery,
+        variableValues: { query: alias },
+        contextValue,
+        onError: "NO_PROPAGATE",
+      });
+      assert.equal(search.errors, undefined);
+      assert.deepEqual(toPlainJson(search.data), {
+        searchObject: { url: `/${alias}` },
+      });
+      assert.deepEqual(lookups, []);
+      const byCanonical = await lookup(canonical);
+      assert.equal(byCanonical.errors, undefined);
+      assert.deepEqual(toPlainJson(byCanonical.data), {
+        actorByHandle: { iri: NEW_IRI, handle: canonical },
+      });
+    });
   });
 });
 

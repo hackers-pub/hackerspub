@@ -205,9 +205,18 @@ async function searchAsHandle(ctx: UserContext, query: string) {
     },
   });
 
-  if (actor != null && (ctx.account == null || actor.accountId != null)) {
+  if (
+    actor != null &&
+    (ctx.account == null ||
+      actor.accountId != null ||
+      actor.handleHost !== host)
+  ) {
+    // Keep an instance alias in the URL so the profile lookup does not
+    // follow a canonical handle handoff to a different instance.
     const redirectUrl =
-      actor.accountId == null ? `/${actor.handle}` : `/@${actor.username}`;
+      actor.accountId == null
+        ? `/@${actor.username}@${host}`
+        : `/@${actor.username}`;
     return { url: redirectUrl };
   }
 
@@ -578,7 +587,9 @@ builder.queryFields((t) => ({
       "Look up a single actor or post by its fediverse handle (e.g., " +
       "@alice@mastodon.social) or URL. Returns a local redirect URL, or null " +
       "if nothing matches. For authenticated users, triggers federated " +
-      "WebFinger/ActivityPub lookups when the object is not already cached.",
+      "WebFinger/ActivityPub lookups for uncached objects and re-checks " +
+      "cached canonical actor handles. A cached instance alias redirects " +
+      "to its own profile path.",
     errors: {
       types: [EmptySearchQueryError],
     },
