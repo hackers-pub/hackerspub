@@ -85,7 +85,7 @@ function runActorHandleWrite<T>(
   // writes cannot overlap. Roll back locally if a resolver catches an abort.
   const run = () => db.transaction(write);
   const previous = actorHandleWrites.get(db);
-  const current = previous == null ? run() : previous.then(run);
+  const current = previous == null ? run() : previous.then(run, run);
   actorHandleWrites.set(db, current);
   return current.finally(() => {
     if (actorHandleWrites.get(db) === current) actorHandleWrites.delete(db);

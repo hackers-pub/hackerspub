@@ -38,7 +38,10 @@ export function trackSqlWork<T extends Sql>(
   if (options.strict != null)
     return trackStrictSqlWork(sql, options.strict.limit);
   const wrapped = new WeakMap<object, object>();
-  function wrapQuery(value: unknown): unknown {
+  function wrapQuery(
+    value: unknown,
+    afterSavepoints?: () => Promise<void> | undefined,
+  ): unknown {
     if (
       !(value instanceof Promise) ||
       typeof (value as { execute?: unknown }).execute !== "function"
@@ -47,6 +50,21 @@ export function trackSqlWork<T extends Sql>(
     const query = value as Promise<unknown> & Record<string, unknown>;
     if (wrapped.has(query)) return query;
     wrapped.set(query, query);
+    const handle = query.handle;
+    if (afterSavepoints != null && typeof handle === "function") {
+      // Postgres.js calls handle() on first consumption in all lazy query
+      // modes. Take the barrier then, before native dispatch's microtask.
+      let waiting = false;
+      query.handle = (...args: unknown[]) => {
+        if (waiting || query.executed) return;
+        const pending = afterSavepoints();
+        if (pending == null) return Reflect.apply(handle, query, args);
+        waiting = true;
+        return pending.then(() => {
+          if (!query.cancelled) return Reflect.apply(handle, query, args);
+        });
+      };
+    }
     let tracked = false;
     let iteratorCursor = false;
     const startTracking = () => {
@@ -122,16 +140,23 @@ export function trackSqlWork<T extends Sql>(
   function wrapClient(client: T): T {
     const existing = wrapped.get(client);
     if (existing != null) return existing as T;
+    // Parent queries must stay outside child savepoints. Each child gets
+    // its own client and queue, so it can execute SQL and nest savepoints.
+    let savepoints: Promise<void> | undefined;
+    const afterSavepoints =
+      typeof Reflect.get(client, "savepoint") === "function"
+        ? () => savepoints
+        : undefined;
     const proxy = new Proxy(client, {
       apply(target, thisArg, args) {
-        return wrapQuery(Reflect.apply(target, thisArg, args));
+        return wrapQuery(Reflect.apply(target, thisArg, args), afterSavepoints);
       },
       get(target, property, receiver) {
         const value = Reflect.get(target, property, receiver);
         if (typeof value !== "function") return value;
         if (property === "unsafe" || property === "file") {
           return (...args: unknown[]) =>
-            wrapQuery(Reflect.apply(value, target, args));
+            wrapQuery(Reflect.apply(value, target, args), afterSavepoints);
         }
         if (property === "begin" || property === "savepoint") {
           return (...args: unknown[]) => {
@@ -141,7 +166,18 @@ export function trackSqlWork<T extends Sql>(
               args[last] = (tx: T, ...rest: unknown[]) =>
                 callback(wrapClient(tx), ...rest);
             }
-            return Reflect.apply(value, target, args);
+            if (property === "begin") return Reflect.apply(value, target, args);
+            const result = (savepoints ?? Promise.resolve()).then(() =>
+              Reflect.apply(value, target, args),
+            );
+            const release = () => {
+              if (savepoints === barrier) savepoints = undefined;
+            };
+            // Settle the barrier on failure too. Only the caller of this
+            // savepoint should receive its error.
+            const barrier = result.then(release, release);
+            savepoints = barrier;
+            return result;
           };
         }
         if (property === "reserve") {
