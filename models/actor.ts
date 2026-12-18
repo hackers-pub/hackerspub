@@ -486,8 +486,15 @@ async function persistActorWithHandle(
     const released = await releaseHandle(tx, values, candidates, owners);
     throwIfRequestWorkAborted();
     const canonicalOwners = owners.get(values.handleHost) ?? [];
-    const keepExisting =
-      canonicalOwners.length === 0 || canonicalOwners.includes(values.iri);
+    // On refusal, preserve both columns of any separate handle on the
+    // current row. Keep the requested handle if ownership is inconclusive.
+    const preserveHandle = sql`
+      ${actorTable.username} not like '! %' and (
+        ${actorTable.username} <> ${values.username}
+        or ${actorTable.handleHost} <> ${values.handleHost}
+        or ${canonicalOwners.length === 0 || canonicalOwners.includes(values.iri)}
+      )
+    `;
     const [actor] = await tx
       .insert(actorTable)
       .values({
@@ -499,19 +506,20 @@ async function persistActorWithHandle(
         target: actorTable.iri,
         set: {
           ...values,
-          // An inconclusive handoff must preserve an existing claim. Check
-          // the current row in SQL, since our earlier read may predate a move.
           username: released
             ? values.username
             : sql`
-            case
-              when ${keepExisting}
-                and ${actorTable.username} = ${values.username}
-                and ${actorTable.handleHost} = ${values.handleHost}
-                then ${actorTable.username}
-              else '! ' || ${actorTable.id}
-            end
-          `,
+                case when ${preserveHandle} then ${actorTable.username}
+                  else '! ' || ${actorTable.id}
+                end
+              `,
+          handleHost: released
+            ? values.handleHost
+            : sql`
+                case when ${preserveHandle} then ${actorTable.handleHost}
+                  else ${values.handleHost}
+                end
+              `,
         },
       })
       .returning();

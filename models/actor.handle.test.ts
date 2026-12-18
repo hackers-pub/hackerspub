@@ -324,6 +324,78 @@ test("persistActor() preserves a distinct canonical handle on the same instance"
   });
 });
 
+test("persistActor() keeps a claimant's separate handle when a transfer is refused", async () => {
+  await withRollback(async (tx) => {
+    const fedCtx = createFedCtx(tx);
+    const holder = await insertRemoteActor(tx, {
+      username: "alice",
+      name: "Current holder",
+      host: WEB_HOST,
+    });
+    const claimant = await insertRemoteActor(tx, {
+      username: "original",
+      name: "Claimant",
+      host: WEB_HOST,
+      handleHost: HANDLE_HOST,
+    });
+    const contested = `acct:alice@${WEB_HOST}`;
+    // Reverse discovery supplies the handle the claimant wants. Forward
+    // WebFinger still gives that handle to the existing holder.
+    const checked: string[] = [];
+    fedCtx.lookupWebFinger = (resource) => {
+      const handle = resource.toString();
+      checked.push(handle);
+      return Promise.resolve(
+        handle === contested ? jrd(contested, holder.iri) : null,
+      );
+    };
+
+    const updated = await withMockFetch(
+      webFinger({
+        [`${WEB_HOST} ${claimant.iri}`]: jrd(contested, claimant.iri),
+      }),
+      () =>
+        persistActor(
+          fedCtx,
+          new vocab.Person({
+            id: new URL(claimant.iri),
+            preferredUsername: "alice",
+            name: "Updated claimant",
+            inbox: new URL(claimant.inboxUrl),
+          }),
+          { outbox: false, featured: false },
+        ),
+    );
+
+    assert.deepEqual(checked, [contested]);
+    assert.equal(updated?.id, claimant.id);
+    assert.equal(updated?.handle, claimant.handle);
+    assert.equal(updated?.name, "Updated claimant");
+    assert.equal(
+      (
+        await tx.query.actorTable.findFirst({
+          where: {
+            username: claimant.username,
+            handleHost: claimant.handleHost,
+          },
+        })
+      )?.id,
+      claimant.id,
+    );
+    assert.equal(
+      (
+        await tx.query.actorTable.findFirst({
+          where: {
+            username: holder.username,
+            instanceHost: holder.instanceHost,
+          },
+        })
+      )?.id,
+      holder.id,
+    );
+  });
+});
+
 test("persistActor() keeps an existing handle during an inconclusive handoff", async () => {
   await withRollback(async (tx) => {
     const fedCtx = createFedCtx(tx);
