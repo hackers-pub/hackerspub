@@ -782,7 +782,7 @@ export const HANDLE_RECHECK_INTERVAL_MS = 60 * 60 * 1000;
  * This lets a lookup by handle notice that an account moved to a new IRI
  * while keeping its handle, which no activity from the old actor announces.
  * Since it makes an outbound WebFinger request, call it only for
- * authenticated requests; it checks each actor at most once per
+ * authenticated requests; it throttles checks for the same handle assignment for
  * {@link HANDLE_RECHECK_INTERVAL_MS}.
  *
  * @param ctx The application context.
@@ -800,8 +800,6 @@ export async function refreshActorHandle(
     getDocumentLoader?: () => DocumentLoader | Promise<DocumentLoader>;
   } = {},
 ): Promise<PersistedActor | null> {
-  const key = `actor-handle-check/${actorId}`;
-  if ((await ctx.kv.get(key)) != null) return null;
   const cached = await ctx.db.query.actorTable.findFirst({
     columns: { iri: true, username: true, handleHost: true, accountId: true },
     where: { id: actorId },
@@ -813,15 +811,15 @@ export async function refreshActorHandle(
   ) {
     return null;
   }
+  const handle = `${cached.username}@${cached.handleHost}`;
+  const key = `actor-handle-check/${actorId}/${handle}`;
+  if ((await ctx.kv.get(key)) != null) return null;
   // A transaction may retry after a competing handle write. Throttle only
   // once the transaction that checked the handle has committed.
   await queueAfterCommit(ctx, async () => {
     await ctx.kv.set(key, true, HANDLE_RECHECK_INTERVAL_MS);
   });
-  const holders = await lookupHandleSelfLinks(
-    ctx,
-    `acct:${cached.username}@${cached.handleHost}`,
-  );
+  const holders = await lookupHandleSelfLinks(ctx, `acct:${handle}`);
   if (holders.length < 1 || holders.includes(cached.iri)) return null;
   const loaders = {
     contextLoader: options.contextLoader,
@@ -838,7 +836,6 @@ export async function refreshActorHandle(
     return null;
   }
   if (!isActor(object) || object.id?.href !== holders[0]) return null;
-  const handle = `${cached.username}@${cached.handleHost}`;
   const reverse = await getActorHandle(object.id, {
     trimLeadingAt: true,
   }).catch(() => undefined);

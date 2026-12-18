@@ -1,7 +1,7 @@
 import assert from "node:assert";
 import test from "node:test";
 import * as vocab from "@fedify/vocab";
-import { persistActor } from "@hackerspub/models/actor";
+import { persistActor, refreshActorHandle } from "@hackerspub/models/actor";
 import { runWithRequestWork } from "@hackerspub/models/request-work";
 import {
   actorHandleWriteLockTable,
@@ -711,5 +711,37 @@ test("persistActor() preserves a holder installed during an earlier WebFinger lo
         .delete(actorHandleWriteLockTable)
         .where(eq(actorHandleWriteLockTable.key, `${username}@${HANDLE_HOST}`));
     }
+  });
+});
+
+test("refreshActorHandle() throttles only the handle assignment it checked", async () => {
+  await withRollback(async (tx) => {
+    const actor = await insertRemoteActor(tx, {
+      username: "alice",
+      name: "Alice",
+      host: HANDLE_HOST,
+    });
+    const checks: string[] = [];
+    const afterCommit: Array<() => void | Promise<void>> = [];
+    const ctx = { ...createFedCtx(tx), afterCommit };
+    ctx.lookupWebFinger = async (resource) => {
+      checks.push(resource.toString());
+      if (checks.length === 1) {
+        await tx
+          .update(actorTable)
+          .set({ username: "new-alice" })
+          .where(eq(actorTable.id, actor.id));
+      }
+      return null;
+    };
+    assert.equal(await refreshActorHandle(ctx, actor.id), null);
+    for (const task of afterCommit.splice(0)) await task();
+    assert.equal(await refreshActorHandle(ctx, actor.id), null);
+    for (const task of afterCommit.splice(0)) await task();
+    assert.equal(await refreshActorHandle(ctx, actor.id), null);
+    assert.deepEqual(checks, [
+      `acct:alice@${HANDLE_HOST}`,
+      `acct:new-alice@${HANDLE_HOST}`,
+    ]);
   });
 });
