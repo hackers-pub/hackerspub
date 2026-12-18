@@ -201,24 +201,62 @@ export async function syncActorFromAccount(
   return { ...rows[0], account, instance: instances[0] };
 }
 
-export async function persistActor(
+interface PersistActorOptions {
+  contextLoader?: DocumentLoader;
+  documentLoader?: DocumentLoader;
+  outbox?: boolean;
+  featured?: boolean;
+  collectionDocumentLoader?: DocumentLoader;
+}
+
+type PersistedActor = Actor & {
+  instance: Instance;
+  account: Account | null;
+  successor: Actor | null;
+};
+
+type ActorHandle = Pick<NewActor, "username" | "handleHost">;
+
+async function discoverActorHandle(
   ctx: ApplicationContext,
   actor: vocab.Actor,
-  options: {
-    contextLoader?: DocumentLoader;
-    documentLoader?: DocumentLoader;
-    outbox?: boolean;
-    featured?: boolean;
-    collectionDocumentLoader?: DocumentLoader;
-  } = {},
-): Promise<
-  | (Actor & {
-      instance: Instance;
-      account: Account | null;
-      successor: Actor | null;
-    })
-  | undefined
-> {
+  iri: URL,
+  cached: Actor | undefined,
+): Promise<string> {
+  const options = { trimLeadingAt: true };
+  if (
+    cached != null &&
+    cached.handleHost !== iri.host &&
+    !cached.username.startsWith("! ") &&
+    (iri.protocol === "http:" || iri.protocol === "https:")
+  ) {
+    // An IRI alone gives Fedify only the data needed for reverse WebFinger,
+    // so it cannot fall back to the actor's preferred username.
+    const reverse = await getActorHandle(iri, options).catch(() => undefined);
+    if (reverse != null) return reverse;
+    const handle = `${cached.username}@${cached.handleHost}`;
+    const owners = await lookupHandleSelfLinks(ctx, `acct:${handle}`);
+    // Unknown ownership during an outage is not a reason to replace a
+    // cached canonical handle with the instance-local fallback.
+    if (owners.length === 0 || owners.includes(iri.href)) return handle;
+  }
+  return await getActorHandle(actor, options);
+}
+
+export function persistActor(
+  ctx: ApplicationContext,
+  actor: vocab.Actor,
+  options: PersistActorOptions = {},
+): Promise<PersistedActor | undefined> {
+  return persistActorWithHandle(ctx, actor, options);
+}
+
+async function persistActorWithHandle(
+  ctx: ApplicationContext,
+  actor: vocab.Actor,
+  options: PersistActorOptions,
+  verifiedHandle?: ActorHandle,
+): Promise<PersistedActor | undefined> {
   throwIfRequestWorkAborted();
   if (actor.id == null) return undefined;
   else if (actor.inboxId == null) {
@@ -242,15 +280,27 @@ export async function persistActor(
     return undefined;
   }
   const instance = await persistInstance(db, actor.id.host);
-  let handle: string;
-  try {
-    handle = await getActorHandle(actor, { trimLeadingAt: true });
-  } catch (error) {
-    logger.warn("Failed to get handle for actor {actorId}: {error}", {
-      actorId: actor.id.href,
-      error,
-    });
-    return undefined;
+  let handle = verifiedHandle;
+  if (handle == null) {
+    try {
+      const discovered = await discoverActorHandle(
+        ctx,
+        actor,
+        actor.id,
+        persisted,
+      );
+      const separator = discovered.indexOf("@");
+      handle = {
+        username: discovered.substring(0, separator),
+        handleHost: discovered.substring(separator + 1),
+      };
+    } catch (error) {
+      logger.warn("Failed to get handle for actor {actorId}: {error}", {
+        actorId: actor.id.href,
+        error,
+      });
+      return undefined;
+    }
   }
   const signal = getRequestWorkSignal();
   // Property getters do not expose their inherited loader. When no loader
@@ -335,9 +385,8 @@ export async function persistActor(
   const values: Omit<NewActor, "id"> = {
     iri: actor.id.href,
     type: getActorTypeName(actor),
-    username: handle.substring(0, handle.indexOf("@")),
+    ...handle,
     instanceHost: instance.host,
-    handleHost: handle.substring(handle.indexOf("@") + 1),
     name: actor.name?.toString(),
     bioHtml: actor.summary?.toString(),
     automaticallyApprovesFollowers: !actor.manuallyApprovesFollowers,
@@ -638,14 +687,7 @@ export async function refreshActorHandle(
     contextLoader?: DocumentLoader;
     getDocumentLoader?: () => DocumentLoader | Promise<DocumentLoader>;
   } = {},
-): Promise<
-  | (Actor & {
-      instance: Instance;
-      account: Account | null;
-      successor: Actor | null;
-    })
-  | null
-> {
+): Promise<PersistedActor | null> {
   const key = `actor-handle-check/${actorId}`;
   if ((await ctx.kv.get(key)) != null) return null;
   const cached = await ctx.db.query.actorTable.findFirst({
@@ -680,10 +722,14 @@ export async function refreshActorHandle(
     return null;
   }
   if (!isActor(object) || object.id?.href !== holders[0]) return null;
-  const persisted = await persistActor(ctx, object, {
-    ...loaders,
-    outbox: false,
-  });
+  // The handle lookup already established the binding to this IRI. Reverse
+  // discovery from the new IRI might only find its instance-local name.
+  const persisted = await persistActorWithHandle(
+    ctx,
+    object,
+    { ...loaders, outbox: false },
+    { username: cached.username, handleHost: cached.handleHost },
+  );
   if (
     persisted == null ||
     persisted.username !== cached.username ||

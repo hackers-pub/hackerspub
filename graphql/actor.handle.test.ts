@@ -1,6 +1,7 @@
 import assert from "node:assert";
 import test from "node:test";
 import * as vocab from "@fedify/vocab";
+import { persistActor } from "@hackerspub/models/actor";
 import { execute, parse } from "graphql";
 import { schema } from "./mod.ts";
 import {
@@ -91,10 +92,8 @@ async function setUp(tx: Parameters<Parameters<typeof withRollback>[0]>[0]) {
   const fetch: typeof globalThis.fetch = (input) => {
     const url = new URL(input instanceof Request ? input.url : input);
     const resource = url.searchParams.get("resource");
-    if (
-      url.pathname === "/.well-known/webfinger" &&
-      (resource === NEW_IRI || resource === HANDLE)
-    ) {
+    // The canonical handle has WebFinger, but the new IRI has no JRD of its own.
+    if (url.pathname === "/.well-known/webfinger" && resource === HANDLE) {
       return Promise.resolve(
         Response.json(document, {
           headers: { "Content-Type": "application/jrd+json" },
@@ -136,6 +135,40 @@ test("actorByHandle finds the actor a cached handle has moved to", async () => {
     // The database now gives the handle to the new actor:
     const again = await run();
     assert.deepEqual(toPlainJson(again.data), toPlainJson(result.data));
+    // An ordinary actor write (e.g., from the federation inbox) still has
+    // no IRI WebFinger response and must retain the forward-verified handle.
+    const replacement = await fedCtx.lookupObject(NEW_IRI);
+    assert.ok(vocab.isActor(replacement));
+    const persisted = await withMockFetch(fetch, () =>
+      persistActor(fedCtx, replacement, { featured: false, outbox: false }),
+    );
+    assert.equal(persisted?.handle, `@alice@${HANDLE_HOST}`);
+
+    const lookupWebFinger = fedCtx.lookupWebFinger;
+    fedCtx.lookupWebFinger = () => Promise.resolve(null);
+    const duringOutage = await withMockFetch(fetch, () =>
+      persistActor(fedCtx, replacement, { featured: false, outbox: false }),
+    );
+    assert.equal(duringOutage?.handle, `@alice@${HANDLE_HOST}`);
+    fedCtx.lookupWebFinger = lookupWebFinger;
+
+    // A handle advertised by reverse discovery takes precedence, even if
+    // the former forward handle continues to resolve as an alias.
+    const fetchWithCanonicalHandle: typeof fetch = (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : input);
+      if (url.searchParams.get("resource") !== NEW_IRI)
+        return fetch(input, init);
+      return Promise.resolve(
+        Response.json(
+          { subject: `acct:alice@${WEB_HOST}`, aliases: [NEW_IRI] },
+          { headers: { "Content-Type": "application/jrd+json" } },
+        ),
+      );
+    };
+    const renamed = await withMockFetch(fetchWithCanonicalHandle, () =>
+      persistActor(fedCtx, replacement, { featured: false, outbox: false }),
+    );
+    assert.equal(renamed?.handle, `@alice@${WEB_HOST}`);
   });
 });
 
