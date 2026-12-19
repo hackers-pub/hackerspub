@@ -1,6 +1,9 @@
 import type { AfterCommitTask } from "@hackerspub/models/context";
 import type { Database } from "@hackerspub/models/db";
-import { drainRequestWork } from "@hackerspub/models/request-work";
+import {
+  getRequestWorkSignal,
+  runWithRequestWork,
+} from "@hackerspub/models/request-work";
 import { withIsolatedSavepoints } from "@hackerspub/runtime/sql-work";
 import { getLogger } from "@logtape/logtape";
 import { initContextCache } from "@pothos/core";
@@ -86,6 +89,7 @@ export function useQuerySnapshotTransaction({
       setExecuteFn(async (innerArgs) => {
         const requestCtx = innerArgs.contextValue as UserContext;
         const now = requestCtx.now ?? new Date();
+        const signal = getRequestWorkSignal() ?? requestCtx.request.signal;
         let attempt = 0;
         while (true) {
           const afterCommit: AfterCommitTask[] = [];
@@ -122,7 +126,10 @@ export function useQuerySnapshotTransaction({
                     account: requestCtx.account,
                     now,
                   };
-                  try {
+                  // Own this attempt's resolver and SQL work even when the
+                  // request bypassed anonymous read admission. Drain it before
+                  // the transaction can commit or roll back for a retry.
+                  return runWithRequestWork(signal, async () => {
                     const result = await wrappedExecute({
                       ...innerArgs,
                       contextValue: executionCtx,
@@ -138,13 +145,7 @@ export function useQuerySnapshotTransaction({
                       if (retryable != null) throw retryable.originalError;
                     }
                     return result;
-                  } finally {
-                    // GraphQL can finish on a non-null error before parallel
-                    // sibling work finishes. Keep every late resolver/SQL task
-                    // on this transaction until its real completion, also when
-                    // execution throws and the transaction will be retried.
-                    await drainRequestWork();
-                  }
+                  });
                 },
                 { isolationLevel: "repeatable read" },
               ),

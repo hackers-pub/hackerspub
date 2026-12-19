@@ -8,11 +8,12 @@ import {
 import { createContextCache, initContextCache } from "@pothos/core";
 import DataLoader from "dataloader";
 import { DrizzleQueryError } from "drizzle-orm";
-import { GraphQLError, parse } from "graphql";
+import { buildSchema, execute, GraphQLError, parse } from "graphql";
 import type { Plugin as EnvelopPlugin } from "graphql-yoga";
 import postgres from "postgres";
 import type { UserContext } from "./builder.ts";
 import { useQuerySnapshotTransaction } from "./query-tx-plugin.ts";
+import { instrumentRequestWork } from "./request-work.ts";
 
 function makePgError(code: string): postgres.PostgresError {
   const err = new postgres.PostgresError(`pg error ${code}`);
@@ -95,6 +96,7 @@ function buildHarness(
     (db) => (lookupState.db = db),
   );
   const contextValue = {
+    request: new Request("https://example.com/graphql"),
     db: stubDb,
     fedCtx: fedData,
   } as unknown as UserContext;
@@ -269,6 +271,59 @@ test("useQuerySnapshotTransaction drains a failed attempt before retry and after
   assert.equal(afterCommit, true);
 });
 
+test(
+  "useQuerySnapshotTransaction drains a sibling after an early executor error without an outer scope",
+  { timeout: 5000 },
+  async () => {
+    const h = buildHarness("query Q { broken sibling }", "Q");
+    const schema = buildSchema(
+      "type Query { broken: String!, sibling: String }",
+    );
+    const fields = schema.getQueryType()!.getFields();
+    const sibling = Promise.withResolvers<void>();
+    const returned = Promise.withResolvers<void>();
+    let attempts = 0;
+    fields.broken.resolve = async () => {
+      if (attempts === 1) throw makePgError("40001");
+      return "ok";
+    };
+    fields.sibling.resolve = async () => {
+      if (attempts === 1) {
+        await sibling.promise;
+        assert.equal(attempts, 1);
+        assert.equal(h.transactionState.open, true);
+      }
+      return "ok";
+    };
+    instrumentRequestWork(schema);
+    h.payload.executeFn = async (args) => {
+      attempts++;
+      const result = await execute({ ...args, schema });
+      if (attempts === 1) {
+        assert.equal(
+          result.errors?.[0].originalError instanceof postgres.PostgresError,
+          true,
+        );
+        returned.resolve();
+      }
+      return result;
+    };
+    await useQuerySnapshotTransaction().onExecute!(h.payload);
+    const execution = h.registeredExecute!(h.payload.args);
+    try {
+      await returned.promise;
+      await setImmediate();
+      assert.equal(attempts, 1);
+      assert.equal(h.transactionState.open, true);
+    } finally {
+      sibling.resolve();
+    }
+    const result = await execution;
+    assert.equal(attempts, 2);
+    assert.deepEqual({ ...result.data }, { broken: "ok", sibling: "ok" });
+  },
+);
+
 test("useQuerySnapshotTransaction defers work until after commit", async () => {
   const plugin = useQuerySnapshotTransaction();
   const h = buildHarness("query Q { __typename }", "Q");
@@ -427,6 +482,7 @@ test("useQuerySnapshotTransaction retries on serialization failure (40001)", asy
     },
   };
   const contextValue = {
+    request: new Request("https://example.com/graphql"),
     db: stubDb,
     fedCtx: makeStubApplicationContext(stubDb),
   } as unknown as UserContext;
@@ -515,6 +571,7 @@ test("useQuerySnapshotTransaction retries on deadlock (40P01)", async () => {
     },
   };
   const contextValue = {
+    request: new Request("https://example.com/graphql"),
     db: stubDb,
     fedCtx: makeStubApplicationContext(stubDb),
   } as unknown as UserContext;
@@ -555,6 +612,7 @@ test("useQuerySnapshotTransaction gives up after maxRetries", async () => {
     },
   };
   const contextValue = {
+    request: new Request("https://example.com/graphql"),
     db: stubDb,
     fedCtx: makeStubApplicationContext(stubDb),
   } as unknown as UserContext;
@@ -602,6 +660,7 @@ test("useQuerySnapshotTransaction does not retry non-retryable errors", async ()
     },
   };
   const contextValue = {
+    request: new Request("https://example.com/graphql"),
     db: stubDb,
     fedCtx: makeStubApplicationContext(stubDb),
   } as unknown as UserContext;
