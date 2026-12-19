@@ -6819,7 +6819,7 @@ type Query {
   accounts: [Account!]!
 
   """
-  Look up an actor by their fediverse handle (e.g., `@alice@mastodon.social` or `alice@hackers.pub`). For `user@host` handles not already in the local cache, triggers an outbound WebFinger + ActivityPub fetch and persists the result; this only happens for authenticated requests, since unauthenticated callers are not allowed to spawn outbound federation lookups.
+  Look up an actor by their fediverse handle (e.g., `@alice@mastodon.social` or `alice@hackers.pub`). For `user@host` handles not already in the local cache, triggers an outbound WebFinger + ActivityPub fetch and persists the result. For a cached remote actor, re-checks its canonical handle's WebFinger, caching the check for one hour per handle assignment. If the new actor confirms the handoff, returns it so accounts can keep their handle after an IRI change. Cached instance aliases return the matching actor. Both only happen for authenticated requests, since unauthenticated callers are not allowed to spawn outbound federation lookups.
   """
   actorByHandle(
     """Whether to allow local handles (e.g. @username)."""
@@ -7174,7 +7174,7 @@ type Query {
   ): Document!
 
   """
-  Look up a single actor or post by its fediverse handle (e.g., @alice@mastodon.social) or URL. Returns a local redirect URL, or null if nothing matches. For authenticated users, triggers federated WebFinger/ActivityPub lookups when the object is not already cached.
+  Look up a single actor or post by its fediverse handle (e.g., @alice@mastodon.social) or URL. Returns a local redirect URL, or null if nothing matches. For authenticated users, triggers federated WebFinger/ActivityPub lookups for uncached objects and re-checks cached canonical actor handles. A cached instance alias redirects to its own profile path.
   """
   searchObject(query: String!): SearchObjectResult
 

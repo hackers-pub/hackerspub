@@ -8,7 +8,12 @@ import {
   traverseCollection,
 } from "@fedify/vocab";
 import * as vocab from "@fedify/vocab";
-import type { Database, RelationsFilter } from "@hackerspub/models/db";
+import {
+  type Database,
+  type RelationsFilter,
+  isTransaction,
+  type Transaction,
+} from "@hackerspub/models/db";
 import { getLogger } from "@logtape/logtape";
 import {
   aliasedTable,
@@ -50,6 +55,7 @@ import {
   type AccountEmail,
   type AccountLink,
   type Actor,
+  actorHandleWriteLockTable,
   actorTable,
   followingTable,
   type Instance,
@@ -61,12 +67,30 @@ import {
   type Post,
   postTable,
 } from "./schema.ts";
+import { queueAfterCommit } from "./tx.ts";
 import { generateUuidV7, type Uuid } from "./uuid.ts";
 export { getAvatarUrl } from "./avatar.ts";
 
 const logger = getLogger(["hackerspub", "models", "actor"]);
 const FEATURED_POST_LIMIT = 20;
 const HANDLE_LOOKUP_CONCURRENCY = 5;
+const actorHandleWrites = new WeakMap<Transaction, Promise<unknown>>();
+
+function runActorHandleWrite<T>(
+  db: Database,
+  write: (tx: Transaction) => Promise<T>,
+): Promise<T> {
+  if (!isTransaction(db)) return db.transaction(write);
+  // Queue the savepoint itself on the parent transaction so sibling actor
+  // writes cannot overlap. Roll back locally if a resolver catches an abort.
+  const run = () => db.transaction(write);
+  const previous = actorHandleWrites.get(db);
+  const current = previous == null ? run() : previous.then(run, run);
+  actorHandleWrites.set(db, current);
+  return current.finally(() => {
+    if (actorHandleWrites.get(db) === current) actorHandleWrites.delete(db);
+  });
+}
 
 type OptionalActorValue<T> = { success: true; value: T } | { success: false };
 
@@ -201,24 +225,63 @@ export async function syncActorFromAccount(
   return { ...rows[0], account, instance: instances[0] };
 }
 
-export async function persistActor(
+interface PersistActorOptions {
+  contextLoader?: DocumentLoader;
+  documentLoader?: DocumentLoader;
+  outbox?: boolean;
+  featured?: boolean;
+  collectionDocumentLoader?: DocumentLoader;
+}
+
+type PersistedActor = Actor & {
+  instance: Instance;
+  account: Account | null;
+  successor: Actor | null;
+};
+
+type ActorHandle = Pick<NewActor, "username" | "handleHost">;
+type ActorHandleClaim = ActorHandle & Pick<NewActor, "iri" | "instanceHost">;
+
+async function discoverActorHandle(
   ctx: ApplicationContext,
   actor: vocab.Actor,
-  options: {
-    contextLoader?: DocumentLoader;
-    documentLoader?: DocumentLoader;
-    outbox?: boolean;
-    featured?: boolean;
-    collectionDocumentLoader?: DocumentLoader;
-  } = {},
-): Promise<
-  | (Actor & {
-      instance: Instance;
-      account: Account | null;
-      successor: Actor | null;
-    })
-  | undefined
-> {
+  iri: URL,
+  cached: Actor | undefined,
+): Promise<string> {
+  const options = { trimLeadingAt: true };
+  if (
+    cached != null &&
+    cached.handleHost !== iri.host &&
+    !cached.username.startsWith("! ") &&
+    (iri.protocol === "http:" || iri.protocol === "https:")
+  ) {
+    // An IRI alone gives Fedify only the data needed for reverse WebFinger,
+    // so it cannot fall back to the actor's preferred username.
+    const reverse = await getActorHandle(iri, options).catch(() => undefined);
+    if (reverse != null) return reverse;
+    const handle = `${cached.username}@${cached.handleHost}`;
+    const owners = await lookupHandleSelfLinks(ctx, `acct:${handle}`);
+    // Unknown ownership during an outage is not a reason to replace a
+    // cached canonical handle with the instance-local fallback.
+    if (owners.length === 0 || owners.includes(iri.href)) return handle;
+  }
+  return await getActorHandle(actor, options);
+}
+
+export function persistActor(
+  ctx: ApplicationContext,
+  actor: vocab.Actor,
+  options: PersistActorOptions = {},
+): Promise<PersistedActor | undefined> {
+  return persistActorWithHandle(ctx, actor, options);
+}
+
+async function persistActorWithHandle(
+  ctx: ApplicationContext,
+  actor: vocab.Actor,
+  options: PersistActorOptions,
+  verifiedHandle?: ActorHandle,
+): Promise<PersistedActor | undefined> {
   throwIfRequestWorkAborted();
   if (actor.id == null) return undefined;
   else if (actor.inboxId == null) {
@@ -242,15 +305,27 @@ export async function persistActor(
     return undefined;
   }
   const instance = await persistInstance(db, actor.id.host);
-  let handle: string;
-  try {
-    handle = await getActorHandle(actor, { trimLeadingAt: true });
-  } catch (error) {
-    logger.warn("Failed to get handle for actor {actorId}: {error}", {
-      actorId: actor.id.href,
-      error,
-    });
-    return undefined;
+  let handle = verifiedHandle;
+  if (handle == null) {
+    try {
+      const discovered = await discoverActorHandle(
+        ctx,
+        actor,
+        actor.id,
+        persisted,
+      );
+      const separator = discovered.indexOf("@");
+      handle = {
+        username: discovered.substring(0, separator),
+        handleHost: discovered.substring(separator + 1),
+      };
+    } catch (error) {
+      logger.warn("Failed to get handle for actor {actorId}: {error}", {
+        actorId: actor.id.href,
+        error,
+      });
+      return undefined;
+    }
   }
   const signal = getRequestWorkSignal();
   // Property getters do not expose their inherited loader. When no loader
@@ -335,9 +410,8 @@ export async function persistActor(
   const values: Omit<NewActor, "id"> = {
     iri: actor.id.href,
     type: getActorTypeName(actor),
-    username: handle.substring(0, handle.indexOf("@")),
+    ...handle,
     instanceHost: instance.host,
-    handleHost: handle.substring(handle.indexOf("@") + 1),
     name: actor.name?.toString(),
     bioHtml: actor.summary?.toString(),
     automaticallyApprovesFollowers: !actor.manuallyApprovesFollowers,
@@ -374,45 +448,93 @@ export async function persistActor(
     where: { iri: actor.id.href },
     columns: { type: true },
   });
-  // Guard against actor_username_instance_host_unique violations before the
-  // upsert.  A different actor row can already own the same (username,
-  // instance_host) pair when a server migrates an actor to a new IRI while
-  // keeping the same handle.  Catching after the fact would leave the
-  // transaction aborted (PostgreSQL aborts the entire txn on a constraint
-  // error), so we detect the conflict upfront and return the existing actor.
-  const handleConflict = await db.query.actorTable.findFirst({
-    with: { account: true, successor: true },
-    where: {
-      username: values.username,
-      instanceHost: values.instanceHost,
-    },
+  const { candidates, owners } = await lookupHandleOwners(ctx, values);
+  const saved = await runActorHandleWrite(db, async (tx) => {
+    // Competing writes may share either the canonical handle or the unique
+    // (username, instanceHost) pair. Write both lock rows in a stable order.
+    // At REPEATABLE READ a concurrent write invalidates a stale snapshot
+    // instead of letting it miss a newly committed holder.
+    const hosts = [...new Set([values.handleHost, values.instanceHost])].sort();
+    await tx
+      .insert(actorHandleWriteLockTable)
+      .values(hosts.map((host) => ({ key: `${values.username}@${host}` })))
+      .onConflictDoUpdate({
+        target: actorHandleWriteLockTable.key,
+        set: { key: actorHandleWriteLockTable.key },
+      });
+    throwIfRequestWorkAborted();
+
+    // Return a local conflict before taking any handles away from remote rows.
+    const conflict = await tx.query.actorTable.findFirst({
+      with: { account: true, successor: true },
+      where: {
+        username: values.username,
+        instanceHost: values.instanceHost,
+        iri: { ne: values.iri },
+        accountId: { isNotNull: true },
+      },
+    });
+    if (conflict != null) {
+      logger.warn(
+        "Actor {iri} conflicts with existing actor {existingIri} on" +
+          " (username, instance_host); returning existing actor without updating.",
+        { iri: values.iri, existingIri: conflict.iri },
+      );
+      return { conflict };
+    }
+    const id = persisted?.id ?? generateUuidV7();
+    const released = await releaseHandle(tx, values, candidates, owners);
+    throwIfRequestWorkAborted();
+    const canonicalOwners = owners.get(values.handleHost) ?? [];
+    // On refusal, preserve both columns of any separate handle on the
+    // current row. Keep the requested handle if ownership is inconclusive.
+    const preserveHandle = sql`
+      ${actorTable.username} not like '! %' and (
+        ${actorTable.username} <> ${values.username}
+        or ${actorTable.handleHost} <> ${values.handleHost}
+        or ${canonicalOwners.length === 0 || canonicalOwners.includes(values.iri)}
+      )
+    `;
+    const [actor] = await tx
+      .insert(actorTable)
+      .values({
+        ...values,
+        id,
+        username: released ? values.username : `! ${id}`,
+      })
+      .onConflictDoUpdate({
+        target: actorTable.iri,
+        set: {
+          ...values,
+          username: released
+            ? values.username
+            : sql`
+                case when ${preserveHandle} then ${actorTable.username}
+                  else '! ' || ${actorTable.id}
+                end
+              `,
+          handleHost: released
+            ? values.handleHost
+            : sql`
+                case when ${preserveHandle} then ${actorTable.handleHost}
+                  else ${values.handleHost}
+                end
+              `,
+        },
+      })
+      .returning();
+    return { actor };
   });
-  if (handleConflict != null && handleConflict.iri !== actor.id.href) {
-    logger.warn(
-      "Actor {iri} conflicts with existing actor {existingIri} on" +
-        " (username, instance_host); returning existing actor without updating.",
-      { iri: actor.id.href, existingIri: handleConflict.iri },
-    );
-    return { ...handleConflict, instance };
-  }
-  const rows = await db
-    .insert(actorTable)
-    .values({ ...values, id: generateUuidV7() })
-    .onConflictDoUpdate({
-      target: actorTable.iri,
-      set: values,
-      setWhere: eq(actorTable.iri, actor.id.href),
-    })
-    .returning();
-  const result = { ...rows[0], instance };
+  if (saved.conflict != null) return { ...saved.conflict, instance };
+  const result = { ...saved.actor, instance };
   // If this actor just crossed the bot/non-bot boundary, which of its shares
   // count toward News changed; re-score the links it shares.  Best-effort
   // (swallows its own errors) so it never blocks actor persistence.
   if (
     priorActor != null &&
-    isNewsBotActorType(priorActor.type) !== isNewsBotActorType(rows[0].type)
+    isNewsBotActorType(priorActor.type) !== isNewsBotActorType(result.type)
   ) {
-    await refreshNewsScoresForActor(db, rows[0].id);
+    await refreshNewsScoresForActor(db, result.id);
   }
   const featured =
     options.featured === false ? null : await actor.getFeatured(getterOpts);
@@ -481,6 +603,280 @@ export async function persistActor(
   }
   throwIfRequestWorkAborted();
   return { ...result, account: null, successor: successorActor ?? null };
+}
+
+function handleClaimants(handle: ActorHandleClaim) {
+  return and(
+    eq(actorTable.username, handle.username),
+    ne(actorTable.iri, handle.iri),
+    isNull(actorTable.accountId),
+    or(
+      eq(actorTable.instanceHost, handle.instanceHost),
+      eq(actorTable.handleHost, handle.handleHost),
+    ),
+  );
+}
+
+async function lookupHandleOwners(
+  ctx: ApplicationContext,
+  handle: ActorHandleClaim,
+): Promise<{
+  candidates: ReadonlyMap<Uuid, string>;
+  owners: ReadonlyMap<string, string[]>;
+}> {
+  const rows = await ctx.db
+    .select({ id: actorTable.id, host: actorTable.handleHost })
+    .from(actorTable)
+    .where(handleClaimants(handle));
+  const candidates = new Map(rows.map(({ id, host }) => [id, host]));
+  if (candidates.size === 0) return { candidates, owners: new Map() };
+  // Check both the incoming handle and any distinct handle implicated by
+  // the instance username constraint. No ownership lock is needed for I/O.
+  const hosts = new Set([handle.handleHost, ...candidates.values()]);
+  const owners = new Map(
+    await Promise.all(
+      [...hosts].map(
+        async (host) =>
+          [
+            host,
+            await lookupHandleSelfLinks(ctx, `acct:${handle.username}@${host}`),
+          ] as const,
+      ),
+    ),
+  );
+  return { candidates, owners };
+}
+
+/**
+ * Takes a handle away from the other remote actors that still claim it, so
+ * that the actor persisted under `iri` can have it.
+ *
+ * Another row with the same handle is stale when the server changed the
+ * actor's IRI (a lost database, a switch of server software, or an account
+ * moved to another web domain while keeping its handle).  Left alone,
+ * lookups by the handle keep finding the stale row and deliver to its dead
+ * inbox, and a stale row on the same instance host makes the unique
+ * (username, instance_host) constraint refuse the new one.
+ *
+ * `getActorHandle()` falls back to the actor's `preferredUsername` and IRI
+ * host when its IRI has no WebFinger, so the old actor of a moved account
+ * still gets the handle when it is persisted again.  Therefore the handle
+ * is taken from its holders only when the handle's WebFinger has a `self`
+ * link to `iri`.
+ *
+ * Like Mastodon's `ActivityPub::ProcessAccountService`, the stale rows are
+ * not merged into the new one, since their IRI may belong to another
+ * identity; they are renamed to a username that no server can give out
+ * (`!` and a space).  A stale actor that is still alive gets its own handle
+ * back the next time it is persisted and the handle's WebFinger links to it.
+ *
+ * @returns `false` if the incoming actor cannot hold the handle without
+ *          displacing an actor whose claim is still valid or unverified.
+ */
+async function releaseHandle(
+  db: Transaction,
+  handle: ActorHandleClaim,
+  candidates: ReadonlyMap<Uuid, string>,
+  owners: ReadonlyMap<string, string[]>,
+): Promise<boolean> {
+  const { iri } = handle;
+  const claimsHandle = handleClaimants(handle);
+  const stale = await db
+    .select({
+      id: actorTable.id,
+      iri: actorTable.iri,
+      handleHost: actorTable.handleHost,
+    })
+    .from(actorTable)
+    .where(claimsHandle);
+  if (stale.length < 1) return true;
+  // A WebFinger result may predate a concurrent handoff. Only release
+  // claims that were present when we checked their domains.
+  if (
+    !owners.get(handle.handleHost)?.includes(iri) ||
+    stale.some((actor) => {
+      const holders = owners.get(actor.handleHost);
+      return (
+        candidates.get(actor.id) !== actor.handleHost ||
+        holders == null ||
+        holders.length === 0 ||
+        holders.includes(actor.iri)
+      );
+    })
+  ) {
+    logger.info(
+      "Actor {iri} claims the handle @{username}@{handleHost}, but its" +
+        " WebFinger does not confirm the handoff; leaving the handle to" +
+        " {staleIris}.",
+      () => ({ ...handle, iri, staleIris: stale.map((a) => a.iri) }),
+    );
+    return false;
+  }
+  for (const { id, iri: staleIri, handleHost } of stale) {
+    logger.info(
+      "Actor {iri} has the handle @{username}@{handleHost}, which {staleIri}" +
+        " held before; renaming the stale actor.",
+      { ...handle, iri, staleIri },
+    );
+    // A concurrent persistence may have given the row another handle since
+    // it was selected; leave it alone then.
+    await db
+      .update(actorTable)
+      .set({ username: `! ${id}` })
+      .where(
+        and(
+          eq(actorTable.id, id),
+          eq(actorTable.handleHost, handleHost),
+          claimsHandle,
+        ),
+      );
+  }
+  return true;
+}
+
+/**
+ * Looks up the ActivityPub actor IRIs that a handle's WebFinger links to
+ * with `self` links.  Returns an empty array when the lookup fails.
+ */
+async function lookupHandleSelfLinks(
+  ctx: ApplicationContext,
+  resource: string,
+): Promise<string[]> {
+  const requestSignal = getRequestWorkSignal();
+  const timeout = AbortSignal.timeout(REMOTE_FETCH_TIMEOUT_MS);
+  let jrd: Awaited<ReturnType<ApplicationContext["lookupWebFinger"]>>;
+  try {
+    jrd = await ctx.lookupWebFinger(resource, {
+      signal:
+        requestSignal == null
+          ? timeout
+          : AbortSignal.any([requestSignal, timeout]),
+    });
+  } catch (error) {
+    throwIfRequestWorkAborted();
+    logger.warn("Failed to look up WebFinger for {resource}: {error}", {
+      resource,
+      error,
+    });
+    return [];
+  }
+  throwIfRequestWorkAborted();
+  const iris: string[] = [];
+  for (const link of jrd?.links ?? []) {
+    if (link.rel !== "self" || link.href == null) continue;
+    if (
+      link.type != null &&
+      !link.type.startsWith("application/activity+json") &&
+      !link.type.startsWith("application/ld+json")
+    ) {
+      continue;
+    }
+    if (!URL.canParse(link.href)) continue;
+    iris.push(new URL(link.href).href);
+  }
+  return iris;
+}
+
+/**
+ * How often {@link refreshActorHandle} checks a cached actor's handle.
+ */
+export const HANDLE_RECHECK_INTERVAL_MS = 60 * 60 * 1000;
+
+/**
+ * Checks whether a remote actor that a handle lookup found in the database
+ * still holds the handle. If the handle's WebFinger links to another actor,
+ * fetches that actor and persists it only if it corroborates the handoff.
+ *
+ * This lets a lookup by handle notice that an account moved to a new IRI
+ * while keeping its handle, which no activity from the old actor announces.
+ * Since it makes an outbound WebFinger request, call it only for
+ * authenticated requests; it throttles checks for the same handle assignment for
+ * {@link HANDLE_RECHECK_INTERVAL_MS}.
+ *
+ * @param ctx The application context.
+ * @param actorId The ID of the actor found in the database by its handle.
+ * @param options The loaders to fetch the new actor with.  The document
+ *                loader is only obtained when there is a new actor to fetch.
+ * @returns The actor that holds the handle now, or `null` if the given
+ *          actor still does (or it could not be told otherwise).
+ */
+export async function refreshActorHandle(
+  ctx: ApplicationContext,
+  actorId: Uuid,
+  options: {
+    contextLoader?: DocumentLoader;
+    getDocumentLoader?: () => DocumentLoader | Promise<DocumentLoader>;
+  } = {},
+): Promise<PersistedActor | null> {
+  const cached = await ctx.db.query.actorTable.findFirst({
+    columns: { iri: true, username: true, handleHost: true, accountId: true },
+    where: { id: actorId },
+  });
+  if (
+    cached == null ||
+    cached.accountId != null ||
+    cached.username.startsWith("!")
+  ) {
+    return null;
+  }
+  const handle = `${cached.username}@${cached.handleHost}`;
+  const key = `actor-handle-check/${actorId}/${handle}`;
+  if ((await ctx.kv.get(key)) != null) return null;
+  // A transaction may retry after a competing handle write. Throttle only
+  // once the transaction that checked the handle has committed.
+  await queueAfterCommit(ctx, async () => {
+    await ctx.kv.set(key, true, HANDLE_RECHECK_INTERVAL_MS);
+  });
+  const holders = await lookupHandleSelfLinks(ctx, `acct:${handle}`);
+  if (holders.length < 1 || holders.includes(cached.iri)) return null;
+  const loaders = {
+    contextLoader: options.contextLoader,
+    documentLoader: await options.getDocumentLoader?.(),
+  };
+  let object: vocab.Object | null;
+  try {
+    object = await ctx.lookupObject(holders[0], loaders);
+  } catch (error) {
+    logger.warn("Failed to fetch the actor {iri}: {error}", {
+      iri: holders[0],
+      error,
+    });
+    return null;
+  }
+  if (!isActor(object) || object.id?.href !== holders[0]) return null;
+  const reverse = await getActorHandle(object.id, {
+    trimLeadingAt: true,
+  }).catch(() => undefined);
+  if (reverse != null) {
+    if (reverse !== handle) return null;
+  } else {
+    const host = URL.parse(`https://${cached.handleHost}`)?.hostname;
+    const sameDomain =
+      host != null &&
+      (object.id.hostname === host || object.id.hostname.endsWith(`.${host}`));
+    // Without reverse discovery, the receiving actor must agree on its
+    // username. On an unrelated domain it must also name the previous IRI.
+    if (
+      object.preferredUsername?.toString() !== cached.username ||
+      (!sameDomain &&
+        !object.aliasIds.some((alias) => alias.href === cached.iri))
+    )
+      return null;
+  }
+  const persisted = await persistActorWithHandle(
+    ctx,
+    object,
+    { ...loaders, outbox: false },
+    { username: cached.username, handleHost: cached.handleHost },
+  );
+  if (
+    persisted == null ||
+    persisted.username !== cached.username ||
+    persisted.handleHost !== cached.handleHost
+  ) {
+    return null;
+  }
+  return persisted;
 }
 
 /**

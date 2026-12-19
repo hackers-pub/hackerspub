@@ -1,5 +1,5 @@
 import { isActor } from "@fedify/vocab";
-import { persistActor } from "@hackerspub/models/actor";
+import { persistActor, refreshActorHandle } from "@hackerspub/models/actor";
 import type { RelationsFilter } from "@hackerspub/models/db";
 import {
   getCensoredPostExclusionFilter,
@@ -205,9 +205,18 @@ async function searchAsHandle(ctx: UserContext, query: string) {
     },
   });
 
-  if (actor != null) {
+  if (
+    actor != null &&
+    (ctx.account == null ||
+      actor.accountId != null ||
+      actor.handleHost !== host)
+  ) {
+    // Keep an instance alias in the URL so the profile lookup does not
+    // follow a canonical handle handoff to a different instance.
     const redirectUrl =
-      actor.accountId == null ? `/${actor.handle}` : `/@${actor.username}`;
+      actor.accountId == null
+        ? `/@${actor.username}@${host}`
+        : `/@${actor.username}`;
     return { url: redirectUrl };
   }
 
@@ -216,11 +225,19 @@ async function searchAsHandle(ctx: UserContext, query: string) {
   // remote actors.
   if (ctx.account == null) return null;
 
-  // Try to fetch remote actor using federation context
+  if (actor != null) {
+    // Check which IRI owns the handle before obtaining the signed loader.
+    const { id } = ctx.account;
+    const holder = await refreshActorHandle(ctx.fedCtx, actor.id, {
+      contextLoader: ctx.fedCtx.contextLoader,
+      getDocumentLoader: () => ctx.fedCtx.getDocumentLoader({ identifier: id }),
+    });
+    return { url: `/${(holder ?? actor).handle}` };
+  }
+
   const documentLoader = await ctx.fedCtx.getDocumentLoader({
     identifier: ctx.account.id,
   });
-
   let object;
   try {
     object = await ctx.fedCtx.lookupObject(query, { documentLoader });
@@ -570,7 +587,9 @@ builder.queryFields((t) => ({
       "Look up a single actor or post by its fediverse handle (e.g., " +
       "@alice@mastodon.social) or URL. Returns a local redirect URL, or null " +
       "if nothing matches. For authenticated users, triggers federated " +
-      "WebFinger/ActivityPub lookups when the object is not already cached.",
+      "WebFinger/ActivityPub lookups for uncached objects and re-checks " +
+      "cached canonical actor handles. A cached instance alias redirects " +
+      "to its own profile path.",
     errors: {
       types: [EmptySearchQueryError],
     },

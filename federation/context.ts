@@ -177,7 +177,8 @@ export function toApplicationContext(
         value,
         options as Parameters<typeof context.lookupObject>[1],
       ),
-    lookupWebFinger: (resource) => context.lookupWebFinger(resource),
+    lookupWebFinger: (resource, options) =>
+      context.lookupWebFinger(resource, options),
     getActor: (identifier) => {
       if ("getActor" in context && typeof context.getActor === "function") {
         return context.getActor(identifier);

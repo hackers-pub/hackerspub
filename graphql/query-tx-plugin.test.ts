@@ -5,11 +5,15 @@ import {
   runWithRequestWork,
   trackRequestWork,
 } from "@hackerspub/models/request-work";
-import { parse } from "graphql";
+import { createContextCache, initContextCache } from "@pothos/core";
+import DataLoader from "dataloader";
+import { DrizzleQueryError } from "drizzle-orm";
+import { buildSchema, execute, GraphQLError, parse } from "graphql";
 import type { Plugin as EnvelopPlugin } from "graphql-yoga";
 import postgres from "postgres";
 import type { UserContext } from "./builder.ts";
 import { useQuerySnapshotTransaction } from "./query-tx-plugin.ts";
+import { instrumentRequestWork } from "./request-work.ts";
 
 function makePgError(code: string): postgres.PostgresError {
   const err = new postgres.PostgresError(`pg error ${code}`);
@@ -92,6 +96,7 @@ function buildHarness(
     (db) => (lookupState.db = db),
   );
   const contextValue = {
+    request: new Request("https://example.com/graphql"),
     db: stubDb,
     fedCtx: fedData,
   } as unknown as UserContext;
@@ -168,7 +173,7 @@ test("useQuerySnapshotTransaction wraps a query in REPEATABLE READ", async () =>
     "tx",
     "Fedify helpers must close over the transaction-scoped context",
   );
-  // The originals are restored once execute returns.
+  // The request context retains its original database handles.
   assert.deepEqual(
     (h.payload.args.contextValue as unknown as { db: { id: string } }).db.id,
     "root-db",
@@ -197,11 +202,13 @@ test("useQuerySnapshotTransaction skips explicitly classified cheap queries", as
   assert.equal(h.txCalls.length, 0);
 });
 
-test("useQuerySnapshotTransaction drains raw siblings before context restoration and commit", async () => {
+test("useQuerySnapshotTransaction drains raw siblings before committing the snapshot", async () => {
   const h = buildHarness("query Q { __typename }", "Q");
   const sibling = Promise.withResolvers<void>();
   const returned = Promise.withResolvers<void>();
-  h.payload.executeFn = (async () => {
+  let executionCtx: UserContext | undefined;
+  h.payload.executeFn = (async (args) => {
+    executionCtx = args.contextValue as UserContext;
     trackRequestWork(sibling.promise);
     returned.resolve();
     return { data: null };
@@ -220,14 +227,15 @@ test("useQuerySnapshotTransaction drains raw siblings before context restoration
   await setImmediate();
   assert.equal(completed, false);
   assert.equal(h.transactionState.open, true);
-  const live = h.payload.args.contextValue as UserContext;
-  assert.equal((live.db as unknown as { id: string }).id, "tx");
-  assert.equal((live.fedCtx.db as unknown as { id: string }).id, "tx");
+  assert.ok(executionCtx);
+  assert.equal((executionCtx.db as unknown as { id: string }).id, "tx");
+  assert.equal((executionCtx.fedCtx.db as unknown as { id: string }).id, "tx");
   sibling.resolve();
   await execution;
   assert.equal(h.transactionState.open, false);
-  assert.equal(live.db, h.stubDb);
-  assert.equal(live.fedCtx, h.fedData);
+  const requestCtx = h.payload.args.contextValue as UserContext;
+  assert.equal(requestCtx.db, h.stubDb);
+  assert.equal(requestCtx.fedCtx, h.fedData);
 });
 
 test("useQuerySnapshotTransaction drains a failed attempt before retry and after-commit tasks", async () => {
@@ -262,6 +270,59 @@ test("useQuerySnapshotTransaction drains a failed attempt before retry and after
   assert.equal(attempts, 2);
   assert.equal(afterCommit, true);
 });
+
+test(
+  "useQuerySnapshotTransaction drains a sibling after an early executor error without an outer scope",
+  { timeout: 5000 },
+  async () => {
+    const h = buildHarness("query Q { broken sibling }", "Q");
+    const schema = buildSchema(
+      "type Query { broken: String!, sibling: String }",
+    );
+    const fields = schema.getQueryType()!.getFields();
+    const sibling = Promise.withResolvers<void>();
+    const returned = Promise.withResolvers<void>();
+    let attempts = 0;
+    fields.broken.resolve = async () => {
+      if (attempts === 1) throw makePgError("40001");
+      return "ok";
+    };
+    fields.sibling.resolve = async () => {
+      if (attempts === 1) {
+        await sibling.promise;
+        assert.equal(attempts, 1);
+        assert.equal(h.transactionState.open, true);
+      }
+      return "ok";
+    };
+    instrumentRequestWork(schema);
+    h.payload.executeFn = async (args) => {
+      attempts++;
+      const result = await execute({ ...args, schema });
+      if (attempts === 1) {
+        assert.equal(
+          result.errors?.[0].originalError instanceof postgres.PostgresError,
+          true,
+        );
+        returned.resolve();
+      }
+      return result;
+    };
+    await useQuerySnapshotTransaction().onExecute!(h.payload);
+    const execution = h.registeredExecute!(h.payload.args);
+    try {
+      await returned.promise;
+      await setImmediate();
+      assert.equal(attempts, 1);
+      assert.equal(h.transactionState.open, true);
+    } finally {
+      sibling.resolve();
+    }
+    const result = await execution;
+    assert.equal(attempts, 2);
+    assert.deepEqual({ ...result.data }, { broken: "ok", sibling: "ok" });
+  },
+);
 
 test("useQuerySnapshotTransaction defers work until after commit", async () => {
   const plugin = useQuerySnapshotTransaction();
@@ -317,7 +378,7 @@ test("useQuerySnapshotTransaction continues after an after-commit failure", asyn
   );
 });
 
-test("useQuerySnapshotTransaction restores db handles when execute throws", async () => {
+test("useQuerySnapshotTransaction preserves the request db handles when execute throws", async () => {
   const plugin = useQuerySnapshotTransaction();
   const h = buildHarness("query Q { __typename }", "Q");
   h.payload.executeFn = (() => {
@@ -415,11 +476,13 @@ test("useQuerySnapshotTransaction retries on serialization failure (40001)", asy
     ): Promise<unknown> {
       const n = ++calls;
       txCalls.push(n);
-      if (n === 1) throw makePgError("40001");
+      if (n === 1)
+        throw new DrizzleQueryError("insert", [], makePgError("40001"));
       return await cb({ id: "tx" });
     },
   };
   const contextValue = {
+    request: new Request("https://example.com/graphql"),
     db: stubDb,
     fedCtx: makeStubApplicationContext(stubDb),
   } as unknown as UserContext;
@@ -450,6 +513,50 @@ test("useQuerySnapshotTransaction retries on serialization failure (40001)", asy
   );
 });
 
+test("useQuerySnapshotTransaction starts with fresh caches when a resolver reports a savepoint failure", async () => {
+  const h = buildHarness("query Q { __typename }", "Q");
+  const requestCtx = h.payload.args.contextValue as UserContext;
+  Object.assign(requestCtx, initContextCache());
+  const pothosCache = createContextCache((_ctx: UserContext) => new Set());
+  pothosCache(requestCtx).add("request");
+  requestCtx.actorByIdLoader = new DataLoader(async (keys) =>
+    keys.map(() => null),
+  );
+  let calls = 0;
+  h.payload.executeFn = async (args) => {
+    const ctx = args.contextValue as UserContext;
+    assert.equal(ctx.actorByIdLoader, undefined);
+    assert.equal(ctx.postVisibleLoader, undefined);
+    assert.equal(pothosCache(ctx).size, 0);
+    if (++calls === 1) {
+      ctx.actorByIdLoader = new DataLoader(async (keys) =>
+        keys.map(() => null),
+      );
+      ctx.postVisibleLoader = new Map();
+      pothosCache(ctx).add("first attempt");
+      return {
+        errors: [
+          new GraphQLError("The actor handoff could not be serialized", {
+            originalError: new DrizzleQueryError(
+              "update",
+              [],
+              makePgError("40001"),
+            ),
+          }),
+        ],
+      };
+    }
+    return { data: { __typename: "Query" } };
+  };
+
+  await useQuerySnapshotTransaction().onExecute!(h.payload);
+  assert.deepEqual(await h.registeredExecute!(h.payload.args), {
+    data: { __typename: "Query" },
+  });
+  assert.equal(h.txCalls.length, 2);
+  assert.deepEqual(pothosCache(requestCtx), new Set(["request"]));
+});
+
 test("useQuerySnapshotTransaction retries on deadlock (40P01)", async () => {
   const plugin = useQuerySnapshotTransaction();
   let calls = 0;
@@ -464,6 +571,7 @@ test("useQuerySnapshotTransaction retries on deadlock (40P01)", async () => {
     },
   };
   const contextValue = {
+    request: new Request("https://example.com/graphql"),
     db: stubDb,
     fedCtx: makeStubApplicationContext(stubDb),
   } as unknown as UserContext;
@@ -504,6 +612,7 @@ test("useQuerySnapshotTransaction gives up after maxRetries", async () => {
     },
   };
   const contextValue = {
+    request: new Request("https://example.com/graphql"),
     db: stubDb,
     fedCtx: makeStubApplicationContext(stubDb),
   } as unknown as UserContext;
@@ -551,6 +660,7 @@ test("useQuerySnapshotTransaction does not retry non-retryable errors", async ()
     },
   };
   const contextValue = {
+    request: new Request("https://example.com/graphql"),
     db: stubDb,
     fedCtx: makeStubApplicationContext(stubDb),
   } as unknown as UserContext;

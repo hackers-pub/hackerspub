@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import {
   getRequestWorkSignal,
   hasRequestWork,
@@ -23,6 +24,12 @@ interface MutableSqlWorkStats {
 }
 
 const strictStats = new WeakMap<object, MutableSqlWorkStats>();
+const isolateSavepoints = new AsyncLocalStorage<true>();
+
+/** Isolate sibling SQL within transactions started by this operation. */
+export function withIsolatedSavepoints<T>(run: () => T): T {
+  return isolateSavepoints.run(true, run);
+}
 
 /** Only strict clients have a SQL admission budget. */
 export function getSqlWorkStats(sql: Sql): SqlWorkStats | undefined {
@@ -38,7 +45,10 @@ export function trackSqlWork<T extends Sql>(
   if (options.strict != null)
     return trackStrictSqlWork(sql, options.strict.limit);
   const wrapped = new WeakMap<object, object>();
-  function wrapQuery(value: unknown): unknown {
+  function wrapQuery(
+    value: unknown,
+    afterSavepoints?: () => Promise<void> | undefined,
+  ): unknown {
     if (
       !(value instanceof Promise) ||
       typeof (value as { execute?: unknown }).execute !== "function"
@@ -47,6 +57,21 @@ export function trackSqlWork<T extends Sql>(
     const query = value as Promise<unknown> & Record<string, unknown>;
     if (wrapped.has(query)) return query;
     wrapped.set(query, query);
+    const handle = query.handle;
+    if (afterSavepoints != null && typeof handle === "function") {
+      // Postgres.js calls handle() on first consumption in all lazy query
+      // modes. Take the barrier then, before native dispatch's microtask.
+      let waiting = false;
+      query.handle = (...args: unknown[]) => {
+        if (waiting || query.executed) return;
+        const pending = afterSavepoints();
+        if (pending == null) return Reflect.apply(handle, query, args);
+        waiting = true;
+        return pending.then(() => {
+          if (!query.cancelled) return Reflect.apply(handle, query, args);
+        });
+      };
+    }
     let tracked = false;
     let iteratorCursor = false;
     const startTracking = () => {
@@ -119,29 +144,50 @@ export function trackSqlWork<T extends Sql>(
     }
     return query;
   }
-  function wrapClient(client: T): T {
+  function wrapClient(client: T, isolated = false): T {
     const existing = wrapped.get(client);
     if (existing != null) return existing as T;
+    // In isolated transactions, parent queries wait for child savepoints.
+    // Each callback must use its child client, which has its own queue.
+    // Ordinary transactions dispatch parent queries immediately.
+    let savepoints: Promise<void> | undefined;
+    const afterSavepoints = isolated ? () => savepoints : undefined;
     const proxy = new Proxy(client, {
       apply(target, thisArg, args) {
-        return wrapQuery(Reflect.apply(target, thisArg, args));
+        return wrapQuery(Reflect.apply(target, thisArg, args), afterSavepoints);
       },
       get(target, property, receiver) {
         const value = Reflect.get(target, property, receiver);
         if (typeof value !== "function") return value;
         if (property === "unsafe" || property === "file") {
           return (...args: unknown[]) =>
-            wrapQuery(Reflect.apply(value, target, args));
+            wrapQuery(Reflect.apply(value, target, args), afterSavepoints);
         }
         if (property === "begin" || property === "savepoint") {
           return (...args: unknown[]) => {
             const last = args.length - 1;
             if (typeof args[last] === "function") {
               const callback = args[last];
+              const isolatedChild =
+                property === "begin"
+                  ? isolateSavepoints.getStore() === true
+                  : isolated;
               args[last] = (tx: T, ...rest: unknown[]) =>
-                callback(wrapClient(tx), ...rest);
+                callback(wrapClient(tx, isolatedChild), ...rest);
             }
-            return Reflect.apply(value, target, args);
+            if (property === "begin" || !isolated)
+              return Reflect.apply(value, target, args);
+            const result = (savepoints ?? Promise.resolve()).then(() =>
+              Reflect.apply(value, target, args),
+            );
+            const release = () => {
+              if (savepoints === barrier) savepoints = undefined;
+            };
+            // Settle the barrier on failure too. Only the caller of this
+            // savepoint should receive its error.
+            const barrier = result.then(release, release);
+            savepoints = barrier;
+            return result;
           };
         }
         if (property === "reserve") {

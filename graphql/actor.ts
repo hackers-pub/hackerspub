@@ -6,6 +6,7 @@ import {
   getAvatarUrl,
   persistActor,
   recommendActors,
+  refreshActorHandle,
 } from "@hackerspub/models/actor";
 import {
   block,
@@ -1234,9 +1235,13 @@ builder.queryFields((t) => ({
       "Look up an actor by their fediverse handle (e.g., " +
       "`@alice@mastodon.social` or `alice@hackers.pub`). For `user@host` " +
       "handles not already in the local cache, triggers an outbound " +
-      "WebFinger + ActivityPub fetch and persists the result; this only " +
-      "happens for authenticated requests, since unauthenticated callers " +
-      "are not allowed to spawn outbound federation lookups.",
+      "WebFinger + ActivityPub fetch and persists the result. For a " +
+      "cached remote actor, re-checks its canonical handle's WebFinger, " +
+      "caching the check for one hour per handle assignment. If the new actor " +
+      "confirms the handoff, returns it so accounts can keep their handle " +
+      "after an IRI change. Cached instance aliases return the matching actor. " +
+      "Both only happen for authenticated requests, since unauthenticated " +
+      "callers are not allowed to spawn outbound federation lookups.",
     args: {
       handle: t.arg.string({ required: true }),
       allowLocalHandle: t.arg.boolean({
@@ -1253,6 +1258,7 @@ builder.queryFields((t) => ({
         const [username, host] = split;
         actor = (await ctx.db.query.actorTable.findFirst(
           query({
+            columns: { handleHost: true },
             where: {
               username,
               OR: [{ instanceHost: host }, { handleHost: host }],
@@ -1266,7 +1272,23 @@ builder.queryFields((t) => ({
           }),
         )) as ActorRow | undefined;
       }
-      if (actor) return actor;
+      if (actor != null) {
+        const account = ctx.account;
+        if (account == null || split[1] !== actor.handleHost) return actor;
+        const holder = await refreshActorHandle(ctx.fedCtx, actor.id, {
+          contextLoader: ctx.fedCtx.contextLoader,
+          getDocumentLoader: () =>
+            ctx.fedCtx.getDocumentLoader({ identifier: account.id }),
+        });
+        if (holder == null) return actor;
+        // Re-fetch through Pothos's drizzle query so selection-driven
+        // relations on Actor are loaded.
+        return (
+          (await ctx.db.query.actorTable.findFirst(
+            query({ where: { id: holder.id } }),
+          )) ?? actor
+        );
+      }
       // Only `user@host` (with non-empty parts) is a resolvable handle.
       // URLs should go through `actorByUrl`; bare usernames or malformed
       // handles can't be resolved via WebFinger and would otherwise crash
