@@ -152,12 +152,12 @@ test(
             );
             throw rollback;
           });
+          await Promise.race([firstStarted.promise, first]);
           const firstRejected = assertRejects(
             () => first,
             Error,
             rollback.message,
           );
-          await firstStarted.promise;
           const parentWrite = tx
             .unsafe("insert into savepoint_writes values ('parent')")
             .execute();
