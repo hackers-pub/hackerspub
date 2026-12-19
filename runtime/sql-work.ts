@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import {
   getRequestWorkSignal,
   hasRequestWork,
@@ -23,6 +24,12 @@ interface MutableSqlWorkStats {
 }
 
 const strictStats = new WeakMap<object, MutableSqlWorkStats>();
+const isolateSavepoints = new AsyncLocalStorage<true>();
+
+/** Isolate sibling SQL within transactions started by this operation. */
+export function withIsolatedSavepoints<T>(run: () => T): T {
+  return isolateSavepoints.run(true, run);
+}
 
 /** Only strict clients have a SQL admission budget. */
 export function getSqlWorkStats(sql: Sql): SqlWorkStats | undefined {
@@ -137,18 +144,14 @@ export function trackSqlWork<T extends Sql>(
     }
     return query;
   }
-  function wrapClient(client: T): T {
+  function wrapClient(client: T, isolated = false): T {
     const existing = wrapped.get(client);
     if (existing != null) return existing as T;
-    // Parent queries must stay outside child savepoints. Each child gets
-    // its own client and queue, so it can execute SQL and nest savepoints.
-    // Savepoint callbacks must use that child client for SQL. Awaiting a
-    // query on an ancestor client would wait for the callback to finish.
+    // In isolated transactions, parent queries wait for child savepoints.
+    // Each callback must use its child client, which has its own queue.
+    // Ordinary transactions dispatch parent queries immediately.
     let savepoints: Promise<void> | undefined;
-    const afterSavepoints =
-      typeof Reflect.get(client, "savepoint") === "function"
-        ? () => savepoints
-        : undefined;
+    const afterSavepoints = isolated ? () => savepoints : undefined;
     const proxy = new Proxy(client, {
       apply(target, thisArg, args) {
         return wrapQuery(Reflect.apply(target, thisArg, args), afterSavepoints);
@@ -165,10 +168,15 @@ export function trackSqlWork<T extends Sql>(
             const last = args.length - 1;
             if (typeof args[last] === "function") {
               const callback = args[last];
+              const isolatedChild =
+                property === "begin"
+                  ? isolateSavepoints.getStore() === true
+                  : isolated;
               args[last] = (tx: T, ...rest: unknown[]) =>
-                callback(wrapClient(tx), ...rest);
+                callback(wrapClient(tx, isolatedChild), ...rest);
             }
-            if (property === "begin") return Reflect.apply(value, target, args);
+            if (property === "begin" || !isolated)
+              return Reflect.apply(value, target, args);
             const result = (savepoints ?? Promise.resolve()).then(() =>
               Reflect.apply(value, target, args),
             );

@@ -1,6 +1,7 @@
 import type { AfterCommitTask } from "@hackerspub/models/context";
 import type { Database } from "@hackerspub/models/db";
 import { drainRequestWork } from "@hackerspub/models/request-work";
+import { withIsolatedSavepoints } from "@hackerspub/runtime/sql-work";
 import { getLogger } from "@logtape/logtape";
 import { initContextCache } from "@pothos/core";
 import { DrizzleQueryError } from "drizzle-orm";
@@ -90,61 +91,63 @@ export function useQuerySnapshotTransaction({
           const afterCommit: AfterCommitTask[] = [];
           let result: Awaited<ReturnType<typeof wrappedExecute>>;
           try {
-            result = await rootDb.transaction(
-              async (tx) => {
-                // Give each snapshot its own loaders, including caches keyed
-                // by the context object or Pothos's context cache symbol.
-                // Drizzle's nominal types require a cast even though the
-                // transaction supports the database methods resolvers use.
-                const txAsDb = tx as unknown as Database;
-                const executionCtx: UserContext = {
-                  ...initContextCache(),
-                  altTextGenerator: requestCtx.altTextGenerator,
-                  db: txAsDb,
-                  kv: requestCtx.kv,
-                  disk: requestCtx.disk,
-                  email: requestCtx.email,
-                  emailAuth: requestCtx.emailAuth,
-                  emailFrom: requestCtx.emailFrom,
-                  // Fedify methods close over their context data, so they
-                  // must be rebound to the current snapshot as well.
-                  fedCtx: {
-                    ...requestCtx.fedCtx.withDatabase(txAsDb),
+            result = await withIsolatedSavepoints(() =>
+              rootDb.transaction(
+                async (tx) => {
+                  // Give each snapshot its own loaders, including caches keyed
+                  // by the context object or Pothos's context cache symbol.
+                  // Drizzle's nominal types require a cast even though the
+                  // transaction supports the database methods resolvers use.
+                  const txAsDb = tx as unknown as Database;
+                  const executionCtx: UserContext = {
+                    ...initContextCache(),
+                    altTextGenerator: requestCtx.altTextGenerator,
                     db: txAsDb,
-                    rootDb,
-                    afterCommit,
-                  },
-                  request: requestCtx.request,
-                  connectionInfo: requestCtx.connectionInfo,
-                  session: requestCtx.session,
-                  account: requestCtx.account,
-                  now,
-                };
-                try {
-                  const result = await wrappedExecute({
-                    ...innerArgs,
-                    contextValue: executionCtx,
-                  });
-                  // A resolver savepoint can roll back before GraphQL reports
-                  // the error, leaving the outer transaction able to commit.
-                  if ("errors" in result) {
-                    const errors: readonly GraphQLError[] | undefined =
-                      result.errors;
-                    const retryable = errors?.find((error) =>
-                      isRetryableError(error.originalError),
-                    );
-                    if (retryable != null) throw retryable.originalError;
+                    kv: requestCtx.kv,
+                    disk: requestCtx.disk,
+                    email: requestCtx.email,
+                    emailAuth: requestCtx.emailAuth,
+                    emailFrom: requestCtx.emailFrom,
+                    // Fedify methods close over their context data, so they
+                    // must be rebound to the current snapshot as well.
+                    fedCtx: {
+                      ...requestCtx.fedCtx.withDatabase(txAsDb),
+                      db: txAsDb,
+                      rootDb,
+                      afterCommit,
+                    },
+                    request: requestCtx.request,
+                    connectionInfo: requestCtx.connectionInfo,
+                    session: requestCtx.session,
+                    account: requestCtx.account,
+                    now,
+                  };
+                  try {
+                    const result = await wrappedExecute({
+                      ...innerArgs,
+                      contextValue: executionCtx,
+                    });
+                    // A resolver savepoint can roll back before GraphQL reports
+                    // the error, leaving the outer transaction able to commit.
+                    if ("errors" in result) {
+                      const errors: readonly GraphQLError[] | undefined =
+                        result.errors;
+                      const retryable = errors?.find((error) =>
+                        isRetryableError(error.originalError),
+                      );
+                      if (retryable != null) throw retryable.originalError;
+                    }
+                    return result;
+                  } finally {
+                    // GraphQL can finish on a non-null error before parallel
+                    // sibling work finishes. Keep every late resolver/SQL task
+                    // on this transaction until its real completion, also when
+                    // execution throws and the transaction will be retried.
+                    await drainRequestWork();
                   }
-                  return result;
-                } finally {
-                  // GraphQL can finish on a non-null error before parallel
-                  // sibling work finishes. Keep every late resolver/SQL task
-                  // on this transaction until its real completion, also when
-                  // execution throws and the transaction will be retried.
-                  await drainRequestWork();
-                }
-              },
-              { isolationLevel: "repeatable read" },
+                },
+                { isolationLevel: "repeatable read" },
+              ),
             );
           } catch (err) {
             if (isRetryableError(err) && attempt < maxRetries) {

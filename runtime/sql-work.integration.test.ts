@@ -5,7 +5,7 @@ import {
 } from "@hackerspub/models/request-work";
 import postgres from "postgres";
 import test from "node:test";
-import { trackSqlWork } from "./sql-work.ts";
+import { trackSqlWork, withIsolatedSavepoints } from "./sql-work.ts";
 
 const databaseUrl = process.env.DATABASE_URL;
 
@@ -132,53 +132,85 @@ test(
     const sql = trackSqlWork(postgres(databaseUrl!, { max: 1 }));
     const rollback = new Error("roll back only the first savepoint");
     try {
-      await sql.begin(async (tx) => {
-        await tx.unsafe(
-          "create temporary table savepoint_writes (label text) on commit drop",
-        );
-        const firstStarted = Promise.withResolvers<void>();
-        const inspect = Promise.withResolvers<void>();
-        const first = tx.savepoint(async (child) => {
-          await child.unsafe("insert into savepoint_writes values ('first')");
-          firstStarted.resolve();
-          await inspect.promise;
-          const rows = await child.unsafe<{ label: string }[]>(
+      await withIsolatedSavepoints(() =>
+        sql.begin(async (tx) => {
+          await tx.unsafe(
+            "create temporary table savepoint_writes (label text) on commit drop",
+          );
+          const firstStarted = Promise.withResolvers<void>();
+          const inspect = Promise.withResolvers<void>();
+          const first = tx.savepoint(async (child) => {
+            await child.unsafe("insert into savepoint_writes values ('first')");
+            firstStarted.resolve();
+            await inspect.promise;
+            const rows = await child.unsafe<{ label: string }[]>(
+              "select label from savepoint_writes order by label",
+            );
+            assertEquals(
+              rows.map((row) => row.label),
+              ["first"],
+            );
+            throw rollback;
+          });
+          const firstRejected = assertRejects(
+            () => first,
+            Error,
+            rollback.message,
+          );
+          await firstStarted.promise;
+          const parentWrite = tx
+            .unsafe("insert into savepoint_writes values ('parent')")
+            .execute();
+          const second = tx.savepoint(async (child) => {
+            const rows = await child.unsafe<{ label: string }[]>(
+              "select label from savepoint_writes",
+            );
+            assertEquals(
+              rows.map((row) => row.label),
+              ["parent"],
+            );
+            await child.unsafe(
+              "insert into savepoint_writes values ('second')",
+            );
+          });
+          inspect.resolve();
+          await Promise.all([firstRejected, parentWrite, second]);
+          const rows = await tx.unsafe<{ label: string }[]>(
             "select label from savepoint_writes order by label",
           );
           assertEquals(
             rows.map((row) => row.label),
-            ["first"],
+            ["parent", "second"],
           );
-          throw rollback;
+        }),
+      );
+    } finally {
+      await sql.end();
+    }
+  },
+);
+
+test(
+  "ordinary transactions can use the parent client inside a savepoint",
+  {
+    skip: databaseUrl == null ? "DATABASE_URL is not configured" : false,
+    timeout: 10000,
+  },
+  async () => {
+    const sql = trackSqlWork(postgres(databaseUrl!, { max: 1 }));
+    try {
+      await sql.begin(async (tx) => {
+        let parentFinished = false;
+        await tx.savepoint(async (child) => {
+          const parent = tx.unsafe("select 1").then(() => {
+            parentFinished = true;
+          });
+          // The child query can finish even if the parent is blocked. Assert
+          // before waiting for the parent so a regression fails without hanging.
+          await child.unsafe("select 2");
+          assertEquals(parentFinished, true);
+          await parent;
         });
-        const firstRejected = assertRejects(
-          () => first,
-          Error,
-          rollback.message,
-        );
-        await firstStarted.promise;
-        const parentWrite = tx
-          .unsafe("insert into savepoint_writes values ('parent')")
-          .execute();
-        const second = tx.savepoint(async (child) => {
-          const rows = await child.unsafe<{ label: string }[]>(
-            "select label from savepoint_writes",
-          );
-          assertEquals(
-            rows.map((row) => row.label),
-            ["parent"],
-          );
-          await child.unsafe("insert into savepoint_writes values ('second')");
-        });
-        inspect.resolve();
-        await Promise.all([firstRejected, parentWrite, second]);
-        const rows = await tx.unsafe<{ label: string }[]>(
-          "select label from savepoint_writes order by label",
-        );
-        assertEquals(
-          rows.map((row) => row.label),
-          ["parent", "second"],
-        );
       });
     } finally {
       await sql.end();
