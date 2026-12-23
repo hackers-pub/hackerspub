@@ -7051,7 +7051,7 @@ type Query {
   ): PostLink
 
   """
-  Look up a node using its opaque global ID. Returns `null` for a post that has been deleted; other loading failures are reported as errors.
+  Look up a node using its opaque global ID. Returns `null` for a post that has been deleted or that the viewer may not see, and for a `Reaction` to such a post, without telling these cases apart. A post counts as visible if the viewer's own account or any organization they are an accepted member of can see it, so no `actingAccountId` is needed. Other loading failures are reported as errors.
   """
   node(
     """
@@ -7059,7 +7059,16 @@ type Query {
     """
     id: ID!
   ): Node
-  nodes(ids: [ID!]!): [Node]!
+
+  """
+  Look up several nodes using their opaque global IDs, in the given order. Each item follows the rules of `node`: a deleted or hidden post is `null` and does not affect the other items.
+  """
+  nodes(
+    """
+    The opaque global `ID`s returned by nodes' `id` fields, not database UUIDs or ActivityPub IRIs.
+    """
+    ids: [ID!]!
+  ): [Node]!
 
   """
   Look up an organization conversion request for the authenticated account. Only the account being converted, the designated accepting admin, and moderators can read it; other viewers receive `null`.

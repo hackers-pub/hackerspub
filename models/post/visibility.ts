@@ -569,6 +569,54 @@ function getActorContentExclusionFilter(
   } satisfies RelationsFilter<"actorTable">;
 }
 
+function getPostAudienceConditions(
+  viewerActorId: Uuid,
+): RelationsFilter<"postTable">[] {
+  return [
+    { actorId: viewerActorId },
+    { visibility: { in: ["public", "unlisted"] } },
+    {
+      // An unaddressed Mention on a remote post does not grant access.
+      visibility: { in: ["followers", "direct"] },
+      mentions: { actorId: viewerActorId },
+    },
+    {
+      visibility: "followers",
+      actor: {
+        followers: {
+          followerId: viewerActorId,
+          accepted: { isNotNull: true },
+        },
+      },
+    },
+  ];
+}
+
+/**
+ * Matches posts whose audience includes the viewer, and whose author neither
+ * blocks nor is blocked by them.
+ *
+ * Unlike {@link getPostVisibilityFilter}, this ignores moderation sanctions.
+ * It is only for lookups that redact moderation-hidden content themselves, so
+ * that a sanctioned author's post can still show a notice.
+ */
+export function getPostAudienceFilter(
+  viewer: Pick<Actor, "id"> | null,
+): RelationsFilter<"postTable"> {
+  if (viewer == null) return { visibility: { in: ["public", "unlisted"] } };
+  return {
+    actor: {
+      NOT: {
+        OR: [
+          { blockees: { blockeeId: viewer.id } },
+          { blockers: { blockerId: viewer.id } },
+        ],
+      },
+    },
+    OR: getPostAudienceConditions(viewer.id),
+  } satisfies RelationsFilter<"postTable">;
+}
+
 export function getPostVisibilityFilter(
   actor: Actor | null,
 ): RelationsFilter<"postTable">;
@@ -590,24 +638,7 @@ export function getPostVisibilityFilter(
     return {
       actor: getActorContentExclusionFilter(actorOrPost.id),
       NOT: { sharedPost: { actor: getSanctionHiddenActorFilter() } },
-      OR: [
-        { actorId: actorOrPost.id },
-        { visibility: { in: ["public", "unlisted"] } },
-        {
-          // An unaddressed Mention on a remote post does not grant access.
-          visibility: { in: ["followers", "direct"] },
-          mentions: { actorId: actorOrPost.id },
-        },
-        {
-          visibility: "followers",
-          actor: {
-            followers: {
-              followerId: actorOrPost.id,
-              accepted: { isNotNull: true },
-            },
-          },
-        },
-      ],
+      OR: getPostAudienceConditions(actorOrPost.id),
     } satisfies RelationsFilter<"postTable">;
   } else {
     if (
