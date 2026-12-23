@@ -3,7 +3,7 @@ import ComplexityPlugin from "@pothos/plugin-complexity";
 import DataloaderPlugin from "@pothos/plugin-dataloader";
 import DrizzlePlugin from "@pothos/plugin-drizzle";
 import ErrorsPlugin from "@pothos/plugin-errors";
-import RelayPlugin from "@pothos/plugin-relay";
+import RelayPlugin, { resolveNodes } from "@pothos/plugin-relay";
 import ScopeAuthPlugin from "@pothos/plugin-scope-auth";
 import SimpleObjectsPlugin from "@pothos/plugin-simple-objects";
 import TracingPlugin from "@pothos/plugin-tracing";
@@ -35,7 +35,7 @@ function getTableConfig(
 import type DataLoader from "dataloader";
 import type { Disk } from "flydrive";
 import type { LanguageModel } from "ai";
-import { GraphQLScalarType, Kind } from "graphql";
+import { type GraphQLResolveInfo, GraphQLScalarType, Kind } from "graphql";
 import {
   DateResolver,
   DateTimeResolver,
@@ -64,7 +64,7 @@ import type {
 } from "@hackerspub/models/schema";
 import type { Session } from "@hackerspub/models/session";
 import type { Uuid } from "@hackerspub/models/uuid";
-import { resolvePostNode } from "./node.ts";
+import { resolveVisibleNode } from "./node.ts";
 
 export type ValuesOfEnumType<T> =
   T extends PothosSchemaTypes.EnumRef<never, unknown, infer V> ? V : never;
@@ -314,18 +314,41 @@ export const builder = new SchemaBuilder<PothosTypes>({
   relay: {
     nodeQueryOptions: {
       description:
-        "Look up a node using its opaque global ID. Returns `null` for a post that has been deleted; other loading failures are reported as errors.",
+        "Look up a node using its opaque global ID. Returns `null` for a post that has been deleted or that the viewer may not see, and for a `Reaction` to such a post, without telling these cases apart. A post counts as visible if the viewer's own account or any organization they are an accepted member of can see it, so no `actingAccountId` is needed. Other loading failures are reported as errors.",
       args: {
         id: {
           description:
             "The opaque global `ID` returned by a node's `id` field, not its database UUID or ActivityPub IRI.",
         },
       },
-      resolve: (_parent, args, _ctx, info, load) =>
-        resolvePostNode(
+      resolve: (_parent, args, ctx, info, load) =>
+        resolveVisibleNode(
+          ctx,
           args.id.id,
           info.schema.getType(args.id.typename)?.extensions.pothosDrizzleModel,
           () => load(args.id),
+        ),
+    },
+    nodesQueryOptions: {
+      description:
+        "Look up several nodes using their opaque global IDs, in the given order. Each item follows the rules of `node`: a deleted or hidden post is `null` and does not affect the other items.",
+      args: {
+        ids: {
+          description:
+            "The opaque global `ID`s returned by nodes' `id` fields, not database UUIDs or ActivityPub IRIs.",
+        },
+      },
+      // Pothos would load every requested ID at once and reject the whole list
+      // for a single missing post.
+      resolve: (_parent, args, ctx, info) =>
+        args.ids.map((globalId) =>
+          resolveVisibleNode(
+            ctx,
+            globalId.id,
+            info.schema.getType(globalId.typename)?.extensions
+              .pothosDrizzleModel,
+            () => loadNode(ctx, info, globalId),
+          ),
         ),
     },
     clientMutationId: "optional",
@@ -353,6 +376,16 @@ export const builder = new SchemaBuilder<PothosTypes>({
     },
   },
 });
+
+// The explicit return type keeps `builder` out of its own type inference.
+async function loadNode(
+  ctx: UserContext,
+  info: GraphQLResolveInfo,
+  globalId: { typename: string; id: string },
+): Promise<unknown> {
+  const [node] = await resolveNodes(builder, ctx, info, [globalId]);
+  return node;
+}
 
 builder.addScalarType("Date", DateResolver);
 builder.addScalarType("DateTime", DateTimeResolver);

@@ -120,8 +120,9 @@ test("post media field loading and authorization stay batched", async (t) => {
         }
         queryCounts.push(queries.length);
       }
+      // The fifth query is the audience check of the root `nodes` lookup.
       assert(
-        queryCounts.every((count) => count > 0 && count <= 4),
+        queryCounts.every((count) => count > 0 && count <= 5),
         `One and six posts emitted ${queryCounts.join(", ")} database queries`,
       );
       t.diagnostic(

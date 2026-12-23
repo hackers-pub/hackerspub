@@ -1506,7 +1506,7 @@ async function readPolicy(
     | ReturnType<typeof makeUserContext>
     | ReturnType<typeof makeGuestContext>,
   actingAccountId?: string,
-): Promise<ViewerActionPolicy> {
+): Promise<ViewerActionPolicy | null> {
   const result = await execute({
     schema,
     document: viewerActionPolicyQuery,
@@ -1515,7 +1515,8 @@ async function readPolicy(
     onError: "NO_PROPAGATE",
   });
   assert.deepEqual(result.errors, undefined);
-  const data = result.data as { node: ViewerActionPolicy };
+  const data = result.data as { node: ViewerActionPolicy | null };
+  if (data.node == null) return null;
   return {
     viewerCanReply: data.node.viewerCanReply,
     viewerCanQuote: data.node.viewerCanQuote,
@@ -1928,19 +1929,12 @@ test("viewerCanReply/Quote/Share on followers-only posts: only author may quote 
         viewerCanShare: false,
       },
     );
-    assert.deepEqual(
+    // Viewers outside the audience cannot load the post at all:
+    assert.equal(
       await readPolicy(id, makeUserContext(tx, stranger.account)),
-      {
-        viewerCanReply: false,
-        viewerCanQuote: false,
-        viewerCanShare: false,
-      },
+      null,
     );
-    assert.deepEqual(await readPolicy(id, makeGuestContext(tx)), {
-      viewerCanReply: false,
-      viewerCanQuote: false,
-      viewerCanShare: false,
-    });
+    assert.equal(await readPolicy(id, makeGuestContext(tx)), null);
   });
 });
 
@@ -1989,13 +1983,9 @@ test("viewerCanReply/Quote/Share on direct posts: mentions may reply; nobody may
         viewerCanShare: false,
       },
     );
-    assert.deepEqual(
+    assert.equal(
       await readPolicy(id, makeUserContext(tx, stranger.account)),
-      {
-        viewerCanReply: false,
-        viewerCanQuote: false,
-        viewerCanShare: false,
-      },
+      null,
     );
   });
 });
