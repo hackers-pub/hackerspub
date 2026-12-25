@@ -312,49 +312,49 @@ test("unguarded Fedify negative cache reproduces a failed healthy retry", async 
   assert.equal(app.messages.length, 0);
 });
 
-test("the real protocol loader timer owns ignored fetch cancellation and permits a healthy signed retry", async (t) => {
-  const remote = await signer();
-  const entered = Promise.withResolvers<void>();
-  const cleaned = Promise.withResolvers<void>();
-  let fetches = 0;
-  t.mock.method(globalThis, "fetch", async () => {
-    if (++fetches === 1) {
-      entered.resolve();
-      await cleaned.promise;
-    }
-    return new Response(JSON.stringify(remote.document), {
-      headers: { "content-type": "application/activity+json" },
+test(
+  "a protocol loader timeout permits a signed retry while the first fetch is pending",
+  { timeout: 5000 },
+  async (t) => {
+    const remote = await signer();
+    const entered = Promise.withResolvers<void>();
+    const cleaned = Promise.withResolvers<void>();
+    t.after(() => {
+      cleaned.resolve();
     });
-  });
-  let loaders!: ReturnType<typeof createProtocolLoaders>;
-  const app = await fixture(remote, {
-    loadFactory: (kv) => {
-      loaders = createProtocolLoaders({ kv, limit: 8, timeoutMs: 100 });
-      // Private addresses are enabled only for this injected-network test path.
-      return loaders.options.documentLoaderFactory({
-        allowPrivateAddress: true,
+    let fetches = 0;
+    t.mock.method(globalThis, "fetch", async () => {
+      if (++fetches === 1) {
+        entered.resolve();
+        await cleaned.promise;
+      }
+      return new Response(JSON.stringify(remote.document), {
+        headers: { "content-type": "application/activity+json" },
       });
-    },
-  });
-  let replied = false;
-  const first = app.run(await signedFollow(remote)).then((response) => {
-    replied = true;
-    return response;
-  });
-  await entered.promise;
-  await delay(160);
-  assert.equal(loaders.stats().timedOut, 1);
-  assert.equal(loaders.stats().active, 1);
-  assert.equal(app.admission.stats.active, 1);
-  assert.equal(replied, false);
-  cleaned.resolve();
-  assert.equal((await first).status, 504);
-  await app.admission.idle();
-  assert.equal(loaders.stats().active, 0);
-  assert.equal((await app.run(await signedFollow(remote))).status, 202);
-  assert(fetches > 1);
-  assert.equal(app.messages.length, 1);
-});
+    });
+    let loaders!: ReturnType<typeof createProtocolLoaders>;
+    const app = await fixture(remote, {
+      loadFactory: (kv) => {
+        loaders = createProtocolLoaders({ kv, limit: 8, timeoutMs: 100 });
+        // Private addresses are enabled only for this injected-network test path.
+        return loaders.options.documentLoaderFactory({
+          allowPrivateAddress: true,
+        });
+      },
+    });
+    const first = app.run(await signedFollow(remote));
+    await entered.promise;
+    assert.equal((await first).status, 504);
+    await app.admission.idle();
+    assert.equal(loaders.stats().timedOut, 1);
+    assert.equal(loaders.stats().active, 0);
+    assert.equal(app.admission.stats.active, 0);
+    assert.equal(app.messages.length, 0);
+    assert.equal((await app.run(await signedFollow(remote))).status, 202);
+    assert(fetches > 1);
+    assert.equal(app.messages.length, 1);
+  },
+);
 
 test("genuine unavailable keys retain permanent rejection and ordinary negative caching", async () => {
   const remote = await signer();

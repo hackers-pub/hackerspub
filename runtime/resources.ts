@@ -1,7 +1,11 @@
 import { google, type GoogleLanguageModelOptions } from "@ai-sdk/google";
 import "@aws-sdk/client-s3";
 import "@aws-sdk/s3-request-presigner";
-import type { Federation, FederationOptions } from "@fedify/fedify";
+import {
+  type Federation,
+  type FederationOptions,
+  ParallelMessageQueue,
+} from "@fedify/fedify";
 import { PostgresKvStore, PostgresMessageQueue } from "@fedify/postgres";
 import { RedisKvStore } from "@fedify/redis";
 import {
@@ -41,7 +45,6 @@ import {
   createProtocolKvStore,
   createProtocolLoaders,
 } from "./protocol-loaders.ts";
-import { ShutdownRequeueMessageQueue } from "./shutdown-requeue-message-queue.ts";
 
 export interface DatabaseResources {
   readonly postgres: Sql;
@@ -425,7 +428,8 @@ export async function createFederationResource(
   const baseInboxQueue = new PostgresMessageQueue(postgres, {
     handlerTimeout: { seconds: 180 },
   });
-  const inboxQueue = new ShutdownRequeueMessageQueue(baseInboxQueue);
+  // Use Fedify's native PostgreSQL listener so shutdown can leave jobs leased.
+  const inboxQueue = new ParallelMessageQueue(baseInboxQueue, 1);
   const fanoutQueue = new TransactionalOutboxQueue(db, "activitypub.fanout");
   const outboxQueue = new TransactionalOutboxQueue(db, "activitypub.delivery");
   const taskQueue = new TransactionalOutboxQueue(db, "application.task");

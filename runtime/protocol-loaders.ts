@@ -49,27 +49,33 @@ export function createProtocolKvStore(
   kv: KvStore,
   publicKeyPrefix: KvKey = ["_fedify", "publicKey"],
 ): KvStore {
+  function interruptedKeyWrite(key: KvKey): boolean {
+    if (!publicKeyPrefix.every((segment, index) => key[index] === segment)) {
+      return false;
+    }
+    const outcome = getRequestWorkOutcome();
+    return (
+      getRequestWorkSignal()?.aborted === true ||
+      outcome.hardFailure != null ||
+      outcome.dependencyInterrupted
+    );
+  }
+
   return new Proxy(kv, {
     get(target, property) {
       if (property === "set") {
         return async (...args: Parameters<KvStore["set"]>) => {
-          const [key] = args;
-          if (
-            publicKeyPrefix.every((segment, index) => key[index] === segment)
-          ) {
-            const outcome = getRequestWorkOutcome();
-            if (
-              getRequestWorkSignal()?.aborted ||
-              outcome.hardFailure != null ||
-              outcome.dependencyInterrupted
-            ) {
-              return;
-            }
-          }
-          await target.set(...args);
+          if (!interruptedKeyWrite(args[0])) await target.set(...args);
         };
       }
       const value = Reflect.get(target, property, target);
+      // Fedify records key lookup timeouts with a conditional write.
+      if (property === "cas" && typeof value === "function") {
+        return async (...args: Parameters<NonNullable<KvStore["cas"]>>) => {
+          if (interruptedKeyWrite(args[0])) return false;
+          return await value.apply(target, args);
+        };
+      }
       return typeof value === "function" ? value.bind(target) : value;
     },
   });
@@ -109,8 +115,8 @@ export function createProtocolLoaders(config: ProtocolLoaderConfig): {
           : typeof configured === "string"
             ? configured
             : { ...configured, ...generated },
-      // The built-in timeout races the raw operation.  This wrapper owns the
-      // full operation, including cache and HTTP session cleanup, instead.
+      // Use one application deadline for cache access and the Fedify load.
+      // Fedify can end the load on abort while underlying HTTP work settles.
       timeout: null,
     };
   }
@@ -165,8 +171,8 @@ export function createProtocolLoaders(config: ProtocolLoaderConfig): {
           signal.throwIfAborted();
           return result;
         } catch (error) {
-          // A loader/cache may ignore cancellation and later fail differently.
-          // Preserve the actual interruption after its raw operation settles.
+          // Preserve the abort reason if the loader or cache reports a
+          // different error.
           signal.throwIfAborted();
           throw error;
         } finally {

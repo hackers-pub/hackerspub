@@ -266,12 +266,13 @@ even when multiple transactions and workers race.
 The worker lives in *graphql/worker.ts*.  On shutdown,
 the worker stops accepting future scheduled ticks, waits for active scheduled
 jobs, and asks Fedify's queue listener to stop.  The PostgreSQL inbox adapter
-removes a claimed message before its handler finishes, so an interrupted inbox
-handler first re-enqueues the same message.  This can duplicate work, but keeps
-inbox processing at least once.  Interrupted transactional outbox work releases
-its lease for retry.  If an inbox requeue fails, shutdown remains open until the
-original handler succeeds or a requeue retry does.  The worker likewise keeps
-database, email, and logging resources open until active scheduled jobs settle.
+retains the original job until it acknowledges a successful handler.
+If shutdown interrupts the wait for an inbox handler, another worker can
+claim the same row once its lease or retry delay expires.  Inbox processing
+remains at least once.  A handler that continues after shutdown begins may
+still perform work or schedule a retry.  Interrupted transactional outbox
+work releases its lease for retry.  The worker keeps database, email, and
+logging resources open until active scheduled jobs settle.
 
 Delivery is at least once: a process can exit after a remote inbox accepts an
 activity but before the local acknowledgement commits.  Activity and message

@@ -245,47 +245,52 @@ test("all three factories share a budget including uncooperative cache reads", a
   });
 });
 
-test("an ignored raw HTTP cancellation retains work until actual settlement", async (t) => {
-  const raw = deferred<Response>();
-  const started = deferred<AbortSignal>();
-  t.mock.method(
-    globalThis,
-    "fetch",
-    (_request: unknown, options: RequestInit) => {
-      assert(options.signal != null);
-      started.resolve(options.signal);
-      return raw.promise;
-    },
-  );
-  const loaders = createProtocolLoaders({
-    kv: new MemoryKvStore(),
-    limit: 1,
-    timeoutMs: 15,
-  });
-  let finished = false;
-  const run = runWithRequestWork(new AbortController().signal, async () => {
-    await assert.rejects(
-      loaders.options.documentLoaderFactory({ allowPrivateAddress: true })(
-        "https://remote.example/slow",
-      ),
-      /timed out/,
+test(
+  "a loader timeout releases its slot while fetch is still pending",
+  { timeout: 5000 },
+  async (t) => {
+    const raw = deferred<Response>();
+    const started = deferred<AbortSignal>();
+    t.after(() => {
+      raw.resolve(
+        new Response("{}", {
+          headers: { "content-type": "application/activity+json" },
+        }),
+      );
+    });
+    t.mock.method(
+      globalThis,
+      "fetch",
+      (_request: unknown, options: RequestInit) => {
+        assert(options.signal != null);
+        started.resolve(options.signal);
+        return raw.promise;
+      },
     );
-  }).then(() => {
-    finished = true;
-  });
-  const signal = await started.promise;
-  await delay(30);
-  assert.equal(signal.aborted, true);
-  assert.equal(finished, false);
-  assert.equal(loaders.stats().active, 1);
-  raw.resolve(
-    new Response("{}", {
-      headers: { "content-type": "application/activity+json" },
-    }),
-  );
-  await run;
-  assert.equal(loaders.stats().active, 0);
-});
+    const loaders = createProtocolLoaders({
+      kv: new MemoryKvStore(),
+      limit: 1,
+      timeoutMs: 15,
+    });
+    const run = runWithRequestWork(new AbortController().signal, async () => {
+      await assert.rejects(
+        loaders.options.documentLoaderFactory({ allowPrivateAddress: true })(
+          "https://remote.example/slow",
+        ),
+        /timed out/,
+      );
+    });
+    const signal = await started.promise;
+    await run;
+    assert.equal(signal.aborted, true);
+    assert.deepEqual(loaders.stats(), {
+      active: 0,
+      limit: 1,
+      rejected: 0,
+      timedOut: 1,
+    });
+  },
+);
 
 test("caller abort marks its own request even when dispatched from another async context", async () => {
   const pending = deferred<unknown>();
@@ -407,6 +412,12 @@ test("public-key guard skips all interrupted namespace writes and preserves othe
       await kv.set(prefix, null);
       await kv.set([...prefix, "__fetchError"], { message: "local" });
       await kv.set([...prefix, "positive"], { publicKey: "late" });
+      const timeoutKey: KvKey = [...prefix, "timeout"];
+      assert.equal(
+        await kv.cas?.(timeoutKey, undefined, "local timeout"),
+        false,
+      );
+      assert.equal(await underlying.get(timeoutKey), undefined);
       await kv.set(["_fedify", "inbox", failure], true);
       await kv.set(["_fedify", "publicKeyExtra", failure], true);
       assert.equal(await underlying.get(prefix), undefined);
@@ -425,6 +436,9 @@ test("public-key guard skips all interrupted namespace writes and preserves othe
   await runWithRequestWork(new AbortController().signal, async () => {
     await kv.set(prefix, { healthy: true });
     assert.deepEqual(await underlying.get(prefix), { healthy: true });
+    const timeoutKey: KvKey = [...prefix, "timeout"];
+    assert.equal(await kv.cas?.(timeoutKey, undefined, "timeout"), true);
+    assert.equal(await underlying.get(timeoutKey), "timeout");
   });
   assert.equal(await kv.cas?.(["ordinary"], undefined, "ok"), true);
   assert.equal(await kv.get(["ordinary"]), "ok");

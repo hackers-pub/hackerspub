@@ -129,7 +129,7 @@ These defaults apply per protocol process and are validated before listening:
 | `PROTOCOL_SQL_LIMIT`                 | `32`       | Consumed SQL, transaction, and notify operations, including queued work                     |
 | `PROTOCOL_SQL_TIMEOUT_MS`            | `5000`     | Server statement, idle-transaction, and connect budgets; lock timeout is at most one second |
 | `PROTOCOL_LOADER_LIMIT`              | `8`        | Concurrent document, context, and authenticated loads, including KV access                  |
-| `PROTOCOL_LOADER_TIMEOUT_MS`         | `5000`     | Per-load cancellation timer; actual completion remains owned                                |
+| `PROTOCOL_LOADER_TIMEOUT_MS`         | `5000`     | Per-load cancellation timer                                                                 |
 
 Admission happens in the protocol service before its own body reads and
 trusted-forwarding processing. The gateway has already accepted the request
@@ -145,11 +145,15 @@ the socket is closed. Admission remains occupied until both owned dependencies
 and the Node.js response transmission have finished or closed; a stalled writer
 cannot release its slot while retaining response buffers.
 
-A local loader timeout cancels that load without aborting sibling work. A fully
-completed optional `GET` or `HEAD` fallback below 400 is preserved. Other
-methods and failed responses become `504 Gateway Timeout` after dependency
-interruption, including a later successful inbox-verification fallback. This
-preserves retryability when verification was interrupted. Interrupted
+A local loader timeout cancels that load without aborting sibling work. A
+loader slot is held until the loader call settles, including KV operations
+that it still awaits. Fedify can reject the call on cancellation while an
+underlying HTTP operation or an authenticated loader's signing-preference KV
+operation is still settling. A fully completed optional `GET` or `HEAD`
+fallback below 400 is preserved. Other methods and failed responses become
+`504 Gateway Timeout` after dependency interruption, including a later
+successful inbox-verification fallback. This preserves retryability when
+verification was interrupted. Interrupted
 public-key lookups cannot persist key-cache entries that would poison a later
 signed retry. Genuine remote key failures retain ordinary negative caching.
 
@@ -205,6 +209,18 @@ deduplication, and allow for duplicate processing under at-least-once delivery.
 [`504 Gateway Timeout`]: https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Status/504
 
 ### Cutover, rollback, and validation
+
+When upgrading to Fedify 2.5.0-dev.2963 from a build without PostgreSQL queue
+leases, gracefully stop all workers consuming the shared PostgreSQL inbox
+queue before starting any upgraded worker. Coordinate the HTTP and worker
+upgrade in the same rollout, starting the upgraded workers first. During a
+rollback across the same boundary, stop all lease-aware consumers before
+starting older workers so workers using different queue behavior never
+consume from the same table at the same time.
+
+The PostgreSQL inbox consumer uses one Fedify queue worker per process.
+On shutdown, a job whose handler is still running can remain leased.
+A worker can retry the same row after its lease or retry delay expires.
 
 Start a compatible worker and the protocol service before switching protocol
 proxy routes. While the API remains combined, apply the ordered split routing
